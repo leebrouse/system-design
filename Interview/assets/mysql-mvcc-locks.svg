@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 850" role="img" aria-labelledby="title desc">
+  <title id="title">InnoDB MVCC 行版本链与 Next-Key Lock 区间</title>
+  <desc id="desc">上图展示当前行通过 roll pointer 串起 undo 版本，Read View 选择可见版本；下图展示索引值 10、11、13、20 的 Next-Key Lock 区间。</desc>
+  <defs>
+    <marker id="mvcc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#a64a2f"/>
+    </marker>
+    <style>
+      .bg { fill: #f3f5f2; }
+      .panel { fill: #fffef9; stroke: #ccd4cc; stroke-width: 1.5; }
+      .version { fill: #fffef9; stroke: #315f88; stroke-width: 2; }
+      .current { fill: #dcece7; stroke: #086b63; stroke-width: 3; }
+      .invisible { fill: #f2e2dc; stroke: #a64a2f; stroke-width: 2; }
+      .interval { fill: #e3ebf2; stroke: #315f88; stroke-width: 1.5; }
+      .locked { fill: #f3ead4; stroke: #8b681d; stroke-width: 3; }
+      .title { font: 700 31px "Noto Sans SC", "PingFang SC", sans-serif; fill: #15201f; }
+      .subtitle { font: 400 17px "Noto Sans SC", "PingFang SC", sans-serif; fill: #68746f; }
+      .label { font: 700 15px "Noto Sans SC", "PingFang SC", sans-serif; fill: #3f4e4b; }
+      .small { font: 400 13px "Noto Sans SC", "PingFang SC", sans-serif; fill: #68746f; }
+      .code { font: 600 14px "SFMono-Regular", "Cascadia Code", monospace; fill: #15201f; }
+      .teal { fill: #086b63; }
+      .rust { fill: #a64a2f; }
+      .blue { fill: #315f88; }
+      .line { fill: none; stroke: #a64a2f; stroke-width: 2.5; marker-end: url(#mvcc-arrow); }
+    </style>
+  </defs>
+
+  <rect class="bg" width="1200" height="850"/>
+  <text x="60" y="58" class="title">MVCC 与锁：版本链回答“看见谁”，锁回答“谁能改”</text>
+  <text x="60" y="88" class="subtitle">同一行数据可以同时存在多个版本；快照读通常不加行锁，锁定读才进入锁竞争。</text>
+
+  <rect x="45" y="118" width="1110" height="328" rx="8" class="panel"/>
+  <text x="75" y="155" class="label teal">1. 当前行 + undo 版本链</text>
+  <text x="75" y="180" class="small">DB_TRX_ID 标记最后修改版本，DB_ROLL_PTR 指向 undo，用于重建旧版本。</text>
+
+  <rect x="75" y="210" width="240" height="110" rx="5" class="current"/>
+  <text x="195" y="239" text-anchor="middle" class="label">当前版本</text>
+  <text x="195" y="267" text-anchor="middle" class="code">id=1 | name=C</text>
+  <text x="195" y="293" text-anchor="middle" class="small">trx_id=30, 已提交</text>
+
+  <path d="M 315 265 L 410 265" class="line"/>
+  <text x="360" y="245" text-anchor="middle" class="small rust">roll_ptr</text>
+
+  <rect x="415" y="210" width="240" height="110" rx="5" class="version"/>
+  <text x="535" y="239" text-anchor="middle" class="label">旧版本</text>
+  <text x="535" y="267" text-anchor="middle" class="code">id=1 | name=B</text>
+  <text x="535" y="293" text-anchor="middle" class="small">trx_id=20, 已提交</text>
+
+  <path d="M 655 265 L 750 265" class="line"/>
+  <text x="700" y="245" text-anchor="middle" class="small rust">roll_ptr</text>
+
+  <rect x="755" y="210" width="240" height="110" rx="5" class="invisible"/>
+  <text x="875" y="239" text-anchor="middle" class="label">更早版本</text>
+  <text x="875" y="267" text-anchor="middle" class="code">id=1 | name=A</text>
+  <text x="875" y="293" text-anchor="middle" class="small">trx_id=10, 已提交</text>
+
+  <rect x="75" y="344" width="460" height="73" rx="5" class="interval"/>
+  <text x="95" y="371" class="label blue">T2 的 Read View 在 trx 15 之后创建</text>
+  <text x="95" y="397" class="small">高水位与活跃事务列表共同决定可见性：trx 30 不可见，trx 20 可见。</text>
+
+  <path d="M 535 320 L 535 372" stroke="#086b63" stroke-width="3"/>
+  <circle cx="535" cy="380" r="7" fill="#086b63"/>
+  <text x="555" y="386" class="label teal">T2 普通 SELECT 读到 B</text>
+
+  <rect x="710" y="344" width="415" height="73" rx="5" class="locked"/>
+  <text x="730" y="371" class="label">RR 默认行为</text>
+  <text x="730" y="397" class="small">同一事务后续普通 SELECT 继续复用第一次快照，直到事务结束。</text>
+
+  <rect x="45" y="478" width="1110" height="292" rx="8" class="panel"/>
+  <text x="75" y="515" class="label rust">2. 索引值 10, 11, 13, 20 上的 Next-Key Lock 区间</text>
+  <text x="75" y="540" class="small">Next-Key Lock = 记录锁 + 记录前面的间隙锁。它防止其他事务向被锁区间插入新记录。</text>
+
+  <rect x="75" y="575" width="175" height="62" rx="5" class="interval"/>
+  <text x="162" y="602" text-anchor="middle" class="code">(-∞, 10]</text>
+  <text x="162" y="623" text-anchor="middle" class="small">含 supremum 侧</text>
+
+  <rect x="255" y="575" width="175" height="62" rx="5" class="interval"/>
+  <text x="342" y="602" text-anchor="middle" class="code">(10, 11]</text>
+  <text x="342" y="623" text-anchor="middle" class="small">间隙 10 到 11</text>
+
+  <rect x="435" y="575" width="175" height="62" rx="5" class="locked"/>
+  <text x="522" y="602" text-anchor="middle" class="code">(11, 13]</text>
+  <text x="522" y="623" text-anchor="middle" class="small">挡住插入 12</text>
+
+  <rect x="615" y="575" width="175" height="62" rx="5" class="interval"/>
+  <text x="702" y="602" text-anchor="middle" class="code">(13, 20]</text>
+  <text x="702" y="623" text-anchor="middle" class="small">间隙 13 到 20</text>
+
+  <rect x="795" y="575" width="190" height="62" rx="5" class="interval"/>
+  <text x="890" y="602" text-anchor="middle" class="code">(20, +∞)</text>
+  <text x="890" y="623" text-anchor="middle" class="small">最大记录之后的间隙</text>
+
+  <text x="1010" y="602" class="label">锁的是索引区间</text>
+  <text x="1010" y="626" class="small">不是抽象的行号</text>
+
+  <rect x="75" y="660" width="910" height="71" rx="5" fill="#f2e2dc" stroke="#a64a2f"/>
+  <text x="95" y="687" class="label rust">面试陷阱</text>
+  <text x="95" y="713" class="small">唯一索引等值命中一行时通常只锁记录；范围扫描、非唯一索引或未命中条件更容易产生间隙锁与 Next-Key Lock。</text>
+
+  <text x="60" y="812" class="small">依据：MySQL 8.4 Reference Manual, InnoDB Multi-Versioning; Consistent Nonlocking Reads; InnoDB Locking。</text>
+</svg>

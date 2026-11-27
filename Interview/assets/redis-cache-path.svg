@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 820" role="img" aria-labelledby="title desc">
+  <title id="title">Redis cache-aside 正常路径与旧值回填竞态</title>
+  <desc id="desc">正常读路径先查缓存未命中再查数据库并回填；写路径更新数据库后删除缓存。右侧展示读请求慢、写请求先完成时，旧值可能被重新写回缓存。</desc>
+  <defs>
+    <marker id="redis-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#a64a2f"/>
+    </marker>
+    <style>
+      .bg { fill: #f3f5f2; }
+      .panel { fill: #fffef9; stroke: #ccd4cc; stroke-width: 1.5; }
+      .node { fill: #fffef9; stroke: #315f88; stroke-width: 2; }
+      .cache { fill: #dcece7; stroke: #086b63; stroke-width: 2.5; }
+      .db { fill: #e3ebf2; stroke: #315f88; stroke-width: 2.5; }
+      .warn { fill: #f2e2dc; stroke: #a64a2f; stroke-width: 2.5; }
+      .title { font: 700 31px "Noto Sans SC", "PingFang SC", sans-serif; fill: #15201f; }
+      .subtitle { font: 400 17px "Noto Sans SC", "PingFang SC", sans-serif; fill: #68746f; }
+      .label { font: 700 15px "Noto Sans SC", "PingFang SC", sans-serif; fill: #3f4e4b; }
+      .small { font: 400 13px "Noto Sans SC", "PingFang SC", sans-serif; fill: #68746f; }
+      .code { font: 600 14px "SFMono-Regular", "Cascadia Code", monospace; fill: #15201f; }
+      .teal { fill: #086b63; }
+      .rust { fill: #a64a2f; }
+      .blue { fill: #315f88; }
+      .line { fill: none; stroke: #a64a2f; stroke-width: 2.5; marker-end: url(#redis-arrow); }
+      .dash { fill: none; stroke: #086b63; stroke-width: 2.5; stroke-dasharray: 8 7; marker-end: url(#redis-arrow); }
+    </style>
+  </defs>
+
+  <rect class="bg" width="1200" height="820"/>
+  <text x="60" y="58" class="title">cache-aside：大多数时候很简单，难的是边界竞态</text>
+  <text x="60" y="88" class="subtitle">读：先查 Redis，未命中查 MySQL 并回填。写：先写 MySQL，再删除 Redis。TTL 是兜底，不是一致性证明。</text>
+
+  <rect x="45" y="120" width="1110" height="275" rx="8" class="panel"/>
+  <text x="75" y="158" class="label teal">1. 正常读路径</text>
+  <rect x="75" y="205" width="180" height="70" rx="5" class="node"/>
+  <text x="165" y="236" text-anchor="middle" class="label">应用</text>
+  <text x="165" y="258" text-anchor="middle" class="small">GET user:42</text>
+
+  <path d="M 255 240 L 405 240" class="dash"/>
+  <text x="330" y="226" text-anchor="middle" class="small teal">1. 先查</text>
+  <rect x="410" y="205" width="210" height="70" rx="5" class="cache"/>
+  <text x="515" y="236" text-anchor="middle" class="label">Redis</text>
+  <text x="515" y="258" text-anchor="middle" class="small">命中 → 直接返回</text>
+
+  <path d="M 620 240 L 770 240" class="dash"/>
+  <text x="695" y="226" text-anchor="middle" class="small teal">2. 未命中回源</text>
+  <rect x="775" y="205" width="210" height="70" rx="5" class="db"/>
+  <text x="880" y="236" text-anchor="middle" class="label">MySQL</text>
+  <text x="880" y="258" text-anchor="middle" class="small">读取事实源</text>
+
+  <path d="M 880 275 C 880 335, 515 335, 515 280" class="line"/>
+  <text x="698" y="330" text-anchor="middle" class="small rust">3. SET key value EX ttl 回填</text>
+  <text x="75" y="349" class="small">命中率、TTL、淘汰策略和回源并发共同决定这层缓存能否真正保护 MySQL。</text>
+
+  <rect x="45" y="420" width="535" height="325" rx="8" class="panel"/>
+  <text x="75" y="458" class="label teal">2. 正常写路径</text>
+  <rect x="75" y="500" width="160" height="70" rx="5" class="node"/>
+  <text x="155" y="531" text-anchor="middle" class="label">写请求</text>
+  <text x="155" y="553" text-anchor="middle" class="small">更新 user:42</text>
+  <path d="M 235 535 L 330 535" class="dash"/>
+  <rect x="335" y="500" width="185" height="70" rx="5" class="db"/>
+  <text x="427" y="531" text-anchor="middle" class="label">先写 MySQL</text>
+  <text x="427" y="553" text-anchor="middle" class="small">提交新值 v2</text>
+  <path d="M 427 570 L 427 630" class="line"/>
+  <rect x="300" y="635" width="255" height="70" rx="5" class="cache"/>
+  <text x="427" y="666" text-anchor="middle" class="label">再删除 Redis</text>
+  <text x="427" y="688" text-anchor="middle" class="small">DEL user:42</text>
+  <text x="90" y="735" class="small">删除而不是更新缓存：删除是幂等的，也避免并发写把旧值覆盖到新值上；仍然需要 TTL 兜底。</text>
+
+  <rect x="605" y="420" width="550" height="325" rx="8" class="panel"/>
+  <text x="635" y="458" class="label rust">3. 旧值回填竞态</text>
+  <text x="635" y="485" class="small">读请求已经读到 v1，但在回填前，写请求完成了 v2 与删缓存。</text>
+
+  <rect x="635" y="510" width="145" height="57" rx="5" class="node"/>
+  <text x="707" y="534" text-anchor="middle" class="code">R1: cache miss</text>
+  <text x="707" y="553" text-anchor="middle" class="small">t1</text>
+  <rect x="805" y="510" width="150" height="57" rx="5" class="db"/>
+  <text x="880" y="534" text-anchor="middle" class="code">R1: DB=v1</text>
+  <text x="880" y="553" text-anchor="middle" class="small">t2</text>
+  <rect x="980" y="510" width="145" height="57" rx="5" class="warn"/>
+  <text x="1052" y="534" text-anchor="middle" class="code">W: DB=v2</text>
+  <text x="1052" y="553" text-anchor="middle" class="small">t3</text>
+
+  <rect x="635" y="605" width="145" height="57" rx="5" class="node"/>
+  <text x="707" y="629" text-anchor="middle" class="code">W: DEL</text>
+  <text x="707" y="648" text-anchor="middle" class="small">t4</text>
+  <rect x="805" y="605" width="150" height="57" rx="5" class="warn"/>
+  <text x="880" y="629" text-anchor="middle" class="code">R1: SET v1</text>
+  <text x="880" y="648" text-anchor="middle" class="small">t5</text>
+  <rect x="980" y="605" width="145" height="57" rx="5" class="warn"/>
+  <text x="1052" y="629" text-anchor="middle" class="code">cache=v1</text>
+  <text x="1052" y="648" text-anchor="middle" class="small">脏值</text>
+
+  <text x="635" y="700" class="small">修复方向：短 TTL、延迟双删、版本号/逻辑过期、CDC/binlog 失效、读写互斥。没有一种方案脱离业务一致性要求仍然普遍正确。</text>
+  <text x="635" y="723" class="small">面试时先说可接受的不一致窗口，再说方案，比直接背“延迟双删”更可信。</text>
+
+  <text x="60" y="790" class="small">依据：Redis cache-aside；MySQL InnoDB Multi-Versioning；缓存竞态为对文档机制组合出的工程推理。</text>
+</svg>

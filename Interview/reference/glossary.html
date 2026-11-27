@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="MySQL 索引、MVCC、InnoDB 锁与 Redis 数据类型、缓存面试术语表。"
+    />
+    <title>MySQL + Redis 面试术语表</title>
+    <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../assets/course.css" />
+  </head>
+  <body class="reference">
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="../index.html">MySQL + Redis · 面试教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="mysql-redis-interview-guide.html">综合手册</a>
+          <a href="interview-answer-cards.html">回答卡</a>
+          <a href="../lessons/0004-redis-data-types.html">Redis 类型课</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Reference · Glossary</p>
+          <h1>MySQL + Redis 面试术语表</h1>
+          <p class="lede">
+            课程与回答卡统一使用这些说法。术语不是口号，定义必须能落到结构、时序或故障后果。
+          </p>
+        </header>
+
+        <article class="article">
+          <dl class="glossary-list">
+            <dt>聚簇索引（clustered index）</dt>
+            <dd>
+              InnoDB 表的主要 B+ 树，叶子页包含完整行。通常由主键承担。
+              查询通过聚簇索引能直接定位行数据。
+            </dd>
+
+            <dt>二级索引（secondary index）</dt>
+            <dd>
+              聚簇索引之外的索引。叶子节点包含索引列和主键值，需要完整行时通常按主键回表。
+            </dd>
+
+            <dt>回表</dt>
+            <dd>
+              先在二级索引找到主键，再访问聚簇索引取整行的过程。
+              回表不是额外 SQL，而是同一条查询内部的存储访问。
+            </dd>
+
+            <dt>覆盖索引（covering index）</dt>
+            <dd>
+              查询所需列全部能由某个索引提供，因此可减少或避免回表。
+              它不是一种单独创建的索引类型，而是一种索引与查询的匹配状态。
+            </dd>
+
+            <dt>联合索引（composite index）</dt>
+            <dd>
+              由多列按指定顺序组成的索引。键值按列顺序排序，因此产生最左前缀规则。
+            </dd>
+
+            <dt>最左前缀</dt>
+            <dd>
+              查询条件从前向后连续命中联合索引的前导列。
+              <code>(a,b,c)</code> 可支持 <code>(a)</code>、<code>(a,b)</code>、<code>(a,b,c)</code>。
+            </dd>
+
+            <dt>选择性（selectivity）</dt>
+            <dd>
+              一个条件或索引能排除多少行。高选择性通常意味着更少无关行。
+              但索引设计还要看查询频率、排序、覆盖和写成本。
+            </dd>
+
+            <dt>执行计划（execution plan）</dt>
+            <dd>
+              优化器为 SQL 选择的访问路径、连接顺序、索引和额外操作。
+              用 <code>EXPLAIN</code> 查看，用 <code>EXPLAIN ANALYZE</code> 对照真实执行。
+            </dd>
+
+            <dt>按索引条件推送（Index Condition Pushdown, ICP）</dt>
+            <dd>
+              存储引擎在读取完整行之前，先用索引中可用的条件过滤记录。
+              它可能减少回表，但不等于覆盖索引。
+            </dd>
+
+            <dt>MVCC</dt>
+            <dd>
+              多版本并发控制。InnoDB 保留行旧版本，使普通查询可按 Read View 读取一致快照，
+              尽量减少读锁与写锁冲突。
+            </dd>
+
+            <dt>undo log</dt>
+            <dd>
+              记录修改前信息，用于事务回滚和构建历史行版本。
+              长事务或长快照可能阻止旧 undo 被清理。
+            </dd>
+
+            <dt>Read View</dt>
+            <dd>
+              查询判断版本可见性时使用的事务状态快照。
+              RR 下普通一致性读通常复用第一次建立的 Read View，RC 下每次建立新的。
+            </dd>
+
+            <dt>快照读</dt>
+            <dd>
+              普通一致性读，按 Read View 选择可见版本，通常不加行锁。
+              与锁定读、当前读相区分。
+            </dd>
+
+            <dt>当前读</dt>
+            <dd>
+              读取最新已提交版本并进入锁处理的读取。
+              <code>UPDATE</code>、<code>DELETE</code>、<code>FOR UPDATE</code>、
+              <code>FOR SHARE</code> 都属于此类。
+            </dd>
+
+            <dt>purge</dt>
+            <dd>
+              当旧版本对应 undo 不再被任何快照需要时，InnoDB 清理旧版本和删除标记记录的过程。
+            </dd>
+
+            <dt>记录锁（record lock）</dt>
+            <dd>
+              锁住一个索引记录，而不是抽象的行号。
+              即使表没有用户索引，也会锁隐藏聚簇索引中的记录。
+            </dd>
+
+            <dt>间隙锁（gap lock）</dt>
+            <dd>
+              锁住索引记录之间的空隙，主要阻止插入。
+              间隙锁是抑制性的，不同事务的间隙锁可以同时存在。
+            </dd>
+
+            <dt>Next-Key Lock</dt>
+            <dd>
+              记录锁与该记录前面间隙锁的组合。默认 RR 下范围扫描常使用它阻止幻影插入。
+            </dd>
+
+            <dt>意向锁（intention lock）</dt>
+            <dd>
+              表级锁，用 IS / IX 表示事务准备在某些行上获取共享或排他锁。
+              主要服务于多粒度锁兼容判断，不锁住所有数据行。
+            </dd>
+
+            <dt>幻读</dt>
+            <dd>
+              同一范围条件在事务前后查询时出现原本没有的行。
+              InnoDB RR 下普通快照读与锁定读的语义不同，不能只背“RR 解决幻读”。
+            </dd>
+
+            <dt>死锁</dt>
+            <dd>
+              多个事务互相持有对方需要的锁，形成等待环。
+              InnoDB 默认检测并回滚一个牺牲者，应用需要有限、幂等重试。
+            </dd>
+
+            <dt>cache-aside</dt>
+            <dd>
+              应用先查缓存，未命中回源事实源并回填；更新事实源后使缓存失效。
+              缓存不是唯一事实源，TTL 给陈旧数据设置上限。
+            </dd>
+
+            <dt>缓存穿透</dt>
+            <dd>
+              请求不存在的数据，使缓存长期不命中并持续回源。
+              常用负缓存、布隆过滤、参数校验与限流。
+            </dd>
+
+            <dt>缓存击穿</dt>
+            <dd>
+              单个热点 key 失效后，大量并发请求同时重建同一份数据。
+              重点是合并回源，而不是单纯延长 TTL。
+            </dd>
+
+            <dt>缓存雪崩</dt>
+            <dd>
+              大量 key 同时失效或缓存层整体不可用，导致回源洪峰。
+              常用 TTL 抖动、多级缓存、限流、熔断与降级。
+            </dd>
+
+            <dt>热 key</dt>
+            <dd>
+              访问量显著高于其他 key 的单点热点。增加 Redis 分片不会自动拆分同一个 key。
+            </dd>
+
+            <dt>String</dt>
+            <dd>
+              Redis 最基础的字节序列类型，可保存文本、二进制、整数或浮点计数器，也可作为 Bitmap 的底层表示。
+            </dd>
+
+            <dt>Hash</dt>
+            <dd>
+              同一 key 下的 field-value 集合，适合对象字段局部读写。
+              <code>HGETALL</code> 会随 Hash 大小线性增长。
+            </dd>
+
+            <dt>List</dt>
+            <dd>
+              按插入顺序排列的字符串序列，适合简单队列、栈和固定窗口。
+              弹出元素后不会保留，缺少 Stream 消费组那样的 ACK 状态。
+            </dd>
+
+            <dt>Set</dt>
+            <dd>
+              无序且成员唯一的集合，支持 membership 和交集、并集、差集。
+              大集合运算的复杂度与参与集合大小有关。
+            </dd>
+
+            <dt>Sorted Set</dt>
+            <dd>
+              成员唯一、按 score 排序的集合。适合排行榜和有序范围查询；
+              同 score 时按成员字典序排序。
+            </dd>
+
+            <dt>Stream</dt>
+            <dd>
+              带单调 ID 的追加事件日志。支持消费者组、ACK、Pending Entries 和范围读取，
+              适合可重放的轻量事件处理。
+            </dd>
+
+            <dt>Pending Entries List（PEL）</dt>
+            <dd>
+              Stream 消费者组中“已投递但未 ACK”的消息集合。
+              消费者崩溃后，需要监控、认领并重投这些消息。
+            </dd>
+
+            <dt>Bitmap</dt>
+            <dd>
+              用 bit offset 表示 0/1 状态的数据结构，适合签到、活跃和权限位。
+              需要稳定整数 ID，超大 offset 也可能扩大底层字符串。
+            </dd>
+
+            <dt>HyperLogLog</dt>
+            <dd>
+              近似基数统计结构，用固定小内存估算独立元素数量。
+              Redis 官方给出的标准误差约 0.81%，且不能取回成员。
+            </dd>
+
+            <dt>Geospatial</dt>
+            <dd>
+              Redis 的经纬度索引能力，支持添加坐标、计算距离和按半径或矩形搜索附近成员。
+            </dd>
+
+            <dt>Pipeline</dt>
+            <dd>
+              一次发送多条命令并集中读取回复，主要减少 RTT。
+              Pipeline 提高吞吐，但不是事务，也不自动保证业务原子性。
+            </dd>
+
+            <dt>淘汰（eviction）</dt>
+            <dd>
+              Redis 达到 <code>maxmemory</code> 后，根据策略主动移除 key。
+              淘汰与 TTL 过期是不同机制。
+            </dd>
+
+            <dt>RDB</dt>
+            <dd>
+              Redis 时间点快照。文件紧凑、恢复方便，但非正常故障可能丢失最近一段时间的数据。
+            </dd>
+
+            <dt>AOF</dt>
+            <dd>
+              Redis 追加写命令日志。可按 fsync 策略调节持久性，代价是更多磁盘写入和文件重写成本。
+            </dd>
+
+            <dt>哈希槽</dt>
+            <dd>
+              Redis Cluster 将键空间划分为 16384 个槽。key 经 CRC16 映射到槽，
+              槽再分配给不同主节点。
+            </dd>
+
+            <dt>fencing token</dt>
+            <dd>
+              由单调递增的授权或版本号构成，下游拒绝较小 token 的写。
+              当锁持有者过期后仍继续执行时，fencing 能阻止它覆盖新持有者的结果。
+            </dd>
+          </dl>
+
+          <aside class="source-box" aria-labelledby="sources">
+            <h3 id="sources">定义依据</h3>
+            <p>
+              索引、MVCC 与锁参考 MySQL 8.4 Reference Manual；数据类型、缓存、淘汰、持久化、
+              集群和锁参考 Redis 官方文档。术语表中“工程归纳”部分已在综合手册中单独说明。
+            </p>
+          </aside>
+        </article>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>Reference · Glossary</span>
+        <a href="mysql-redis-interview-guide.html">返回综合手册</a>
+      </div>
+    </footer>
+  </body>
+</html>

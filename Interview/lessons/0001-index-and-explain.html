@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="用一条订单查询理解 MySQL 联合索引、最左前缀、回表、覆盖索引和 EXPLAIN。"
+    />
+    <title>Lesson 01 · 索引与执行计划</title>
+    <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../assets/course.css" />
+    <script src="../assets/quiz.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="../index.html">MySQL + Redis · 面试教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="0002-mvcc-and-locks.html">下一课：MVCC 与锁</a>
+          <a href="../reference/mysql-redis-interview-guide.html">综合手册</a>
+          <a href="../reference/glossary.html">术语表</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Lesson 01 · MySQL Index</p>
+          <h1>不要背“索引失效”，先判断查询形状</h1>
+          <p class="lede">
+            这一课只练一个面试动作：拿到 SQL 后，先说联合索引能用哪一段、
+            是否需要回表，再用 <code>EXPLAIN</code> 验证。
+          </p>
+          <div class="meta-row">
+            <span>约 7 分钟</span>
+            <span>目标：解释一条执行计划</span>
+            <span>前置知识：B+ 树、SELECT / WHERE</span>
+          </div>
+        </header>
+
+        <div class="content-grid">
+          <article class="article">
+            <section aria-labelledby="shape">
+              <h2 id="shape">一、先看查询形状</h2>
+              <p>假设订单表上有一个联合索引：</p>
+              <pre><code>CREATE TABLE orders (
+  id BIGINT PRIMARY KEY,
+  user_id BIGINT NOT NULL,
+  status TINYINT NOT NULL,
+  created_at DATETIME NOT NULL,
+  amount DECIMAL(10, 2),
+  KEY idx_user_status_created (user_id, status, created_at)
+);</code></pre>
+              <p>
+                联合索引可以先想成一个按字典序排序的数组：
+                <code>(user_id, status, created_at)</code>。所以查询必须先固定左侧列，
+                才能稳定利用后面的列。
+              </p>
+              <div
+                class="quiz"
+                data-quiz
+                data-correct="a"
+                data-explanation="正确。联合索引像电话簿，先按第一列分大段，再按第二列、第三列细分。"
+              >
+                <h3>第 1 题：设计联合索引时，最先看什么？</h3>
+                <p class="quiz-question">下面哪种思路最接近真实优化过程？</p>
+                <div class="quiz-options">
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="a"
+                    data-feedback=""
+                  >
+                    先看联合索引前缀
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="b"
+                    data-feedback="列很多不等于索引好。索引会增加写放大、存储和优化器选择成本。"
+                  >
+                    先给每一列建索引
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="c"
+                    data-feedback="不能只看 SELECT 列表。过滤条件、排序和返回列都会影响执行计划。"
+                  >
+                    只检查查询里的列
+                  </button>
+                </div>
+                <p class="quiz-feedback" aria-live="polite">
+                  选择一个答案，立即得到反馈。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="path">
+              <h2 id="path">二、二级索引为什么要回表</h2>
+              <figure class="diagram-scroll">
+                <img
+                  src="../assets/mysql-index-path.svg"
+                  alt="MySQL 查询从二级索引找到主键，再通过聚簇索引读取完整行；覆盖索引可以直接在二级索引返回。"
+                />
+                <figcaption class="diagram-caption">
+                  二级索引叶子节点保存索引列和主键值；真正返回整行时，还要按主键访问聚簇索引。
+                </figcaption>
+              </figure>
+              <p>
+                InnoDB 的聚簇索引叶子页就是数据页。主键如果很长，所有二级索引都会额外存储它，
+                所以生产表通常偏好短且稳定的主键。
+              </p>
+              <div class="callout">
+                <p>
+                  <strong>覆盖索引不是一种特殊索引。</strong>
+                  当查询所需列都包含在某个索引里，优化器就可能只读索引。是否覆盖取决于索引定义和 SQL，
+                  不取决于索引名称。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="queries">
+              <h2 id="queries">三、同一条索引，三种结果</h2>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>查询</th>
+                      <th>索引利用</th>
+                      <th>关键原因</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>
+                        <code>WHERE user_id = 42 AND status = 1 ORDER BY created_at DESC</code>
+                      </td>
+                      <td>可完整利用</td>
+                      <td>两个等值条件固定前缀，第三列承接排序</td>
+                    </tr>
+                    <tr>
+                      <td><code>WHERE status = 1</code></td>
+                      <td>不能用于该索引查找</td>
+                      <td><code>status</code> 不是最左列</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <code>WHERE user_id = 42 AND created_at &gt; '2026-01-01'</code>
+                      </td>
+                      <td>只能用 <code>user_id</code> 这一段</td>
+                      <td>跳过 <code>status</code> 后，<code>created_at</code> 不再是连续有序范围</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p>
+                第三行最容易答错。优化器可能仍用索引先缩小到某个用户的所有订单，
+                但不会把 <code>created_at</code> 当作全局连续的索引范围。
+              </p>
+            </section>
+
+            <section aria-labelledby="explain">
+              <h2 id="explain">四、用 EXPLAIN 做证据</h2>
+              <pre><code>EXPLAIN
+SELECT id, user_id, status, created_at
+FROM orders
+WHERE user_id = 42 AND status = 1
+ORDER BY created_at DESC
+LIMIT 20;</code></pre>
+              <p>下面数值仅作示意，真实结果要在对应数据分布上运行：</p>
+              <pre><code>type   = ref
+key    = idx_user_status_created
+rows   = 18
+filtered = 100.00
+Extra  = Backward index scan; Using where</code></pre>
+              <ul>
+                <li><strong><code>key</code>：</strong>优化器实际选择了哪个索引，比“理论上能建什么索引”更重要。</li>
+                <li><strong><code>rows</code>：</strong>估算要检查的行数，不是精确命中行数。</li>
+                <li><strong><code>filtered</code>：</strong>估算这些行经过条件过滤后还剩多少比例。</li>
+                <li><strong><code>Extra</code>：</strong>看是否出现 <code>Using index</code>、回表、排序或临时表等信号。</li>
+              </ul>
+              <div
+                class="quiz"
+                data-quiz
+                data-correct="c"
+                data-explanation="正确。Using index 表示这一条 SQL 的所需列被索引覆盖，优化器可以只读索引结构。"
+              >
+                <h3>第 2 题：Extra 里出现 “Using index”</h3>
+                <p class="quiz-question">在不考虑其他特殊优化器行为时，它最直接说明什么？</p>
+                <div class="quiz-options">
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="a"
+                    data-feedback="全表扫描通常表现为 type=ALL，而不是 Using index。"
+                  >
+                    数据库扫描了全表
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="b"
+                    data-feedback="Using index 通常意味着避免回表，而不是一定发生回表。"
+                  >
+                    一定发生了回表
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="c"
+                    data-feedback=""
+                  >
+                    索引覆盖了查询列
+                  </button>
+                </div>
+                <p class="quiz-feedback" aria-live="polite">
+                  选择一个答案，立即得到反馈。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="recall">
+              <h2 id="recall">五、60 秒自测</h2>
+              <p>
+                不看上文，用四句话回答：“为什么索引 <code>(user_id, status, created_at)</code>
+                不适合单独按 <code>status</code> 查？”
+              </p>
+              <details>
+                <summary>展开参考答案</summary>
+                <p>
+                  联合索引按列顺序排序；只有最左列 <code>user_id</code> 被固定后，
+                  <code>status</code> 才形成连续有序区间。只查 <code>status</code>
+                  等于要求数据库在大量不同的 <code>user_id</code> 分组中逐组寻找，
+                  不是一次连续索引查找。优化器可能选择全表扫描或别的索引。
+                </p>
+              </details>
+            </section>
+
+            <aside class="source-box" aria-labelledby="primary-source">
+              <h3 id="primary-source">主读材料</h3>
+              <p>
+                先读 MySQL 官方文档
+                <a
+                  href="https://dev.mysql.com/doc/refman/8.4/en/multiple-column-indexes.html"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Multiple-Column Indexes
+                </a>
+                ，再用
+                <a
+                  href="https://dev.mysql.com/doc/refman/8.4/en/explain-output.html"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  EXPLAIN Output Format
+                </a>
+                核对每个字段的含义。
+              </p>
+            </aside>
+
+            <p class="teacher-note">
+              任何一个箭头或执行计划字段说不清，直接问教学代理。下一课会把
+              “普通 SELECT 看到谁”和“锁定读锁住谁”拆开。
+            </p>
+          </article>
+
+          <aside class="margin-column" aria-label="本课导航">
+            <h2>本课路线</h2>
+            <ol>
+              <li><a href="#shape">查询形状</a></li>
+              <li><a href="#path">回表路径</a></li>
+              <li><a href="#queries">三种结果</a></li>
+              <li><a href="#explain">执行计划</a></li>
+              <li><a href="#recall">主动回忆</a></li>
+            </ol>
+            <p class="small">
+              面试表达：
+              “我先判断联合索引最左前缀，再看返回列是否覆盖，最后用 EXPLAIN 核对。”
+            </p>
+          </aside>
+        </div>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>Lesson 01 · MySQL Index</span>
+        <a href="0002-mvcc-and-locks.html">继续：MVCC 与锁</a>
+      </div>
+    </footer>
+  </body>
+</html>

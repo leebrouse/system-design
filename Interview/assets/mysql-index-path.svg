@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
+  <title id="title">MySQL 二级索引到聚簇索引的查询路径</title>
+  <desc id="desc">查询 name 等于 Bob 时，先在二级索引中找到主键 20，再回到聚簇索引读取整行；覆盖索引可以在二级索引内完成查询。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#a64a2f"/>
+    </marker>
+    <style>
+      .bg { fill: #f3f5f2; }
+      .panel { fill: #fffef9; stroke: #ccd4cc; stroke-width: 1.5; }
+      .node { fill: #fffef9; stroke: #315f88; stroke-width: 2; }
+      .leaf { fill: #e3ebf2; stroke: #315f88; stroke-width: 2; }
+      .hit { fill: #dcece7; stroke: #086b63; stroke-width: 3; }
+      .row { fill: #fffef9; stroke: #ccd4cc; stroke-width: 1.2; }
+      .title { font: 700 31px "Noto Sans SC", "PingFang SC", sans-serif; fill: #15201f; }
+      .subtitle { font: 400 17px "Noto Sans SC", "PingFang SC", sans-serif; fill: #68746f; }
+      .label { font: 700 15px "Noto Sans SC", "PingFang SC", sans-serif; fill: #3f4e4b; }
+      .small { font: 400 13px "Noto Sans SC", "PingFang SC", sans-serif; fill: #68746f; }
+      .code { font: 600 14px "SFMono-Regular", "Cascadia Code", monospace; fill: #15201f; }
+      .teal { fill: #086b63; }
+      .rust { fill: #a64a2f; }
+      .blue { fill: #315f88; }
+      .line { fill: none; stroke: #a64a2f; stroke-width: 2.5; marker-end: url(#arrow); }
+      .dash { fill: none; stroke: #086b63; stroke-width: 2.5; stroke-dasharray: 8 7; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect class="bg" width="1200" height="760"/>
+  <text x="60" y="58" class="title">B+ 树查询路径：二级索引先拿主键，再回表</text>
+  <text x="60" y="88" class="subtitle">例子：表 users(id PK, name, age)，查询 SELECT * FROM users WHERE name = 'Bob'</text>
+
+  <rect x="45" y="120" width="1110" height="525" rx="8" class="panel"/>
+  <text x="75" y="158" class="label">1. 二级索引 idx_name(name, id)</text>
+  <text x="75" y="182" class="small">叶子节点存索引列 + 主键值，不直接存完整行</text>
+
+  <rect x="75" y="205" width="240" height="54" rx="5" class="node"/>
+  <text x="195" y="239" text-anchor="middle" class="code">root | Alex .. Cara</text>
+  <path d="M 195 259 L 195 312" class="line"/>
+
+  <rect x="55" y="317" width="280" height="90" rx="5" class="leaf"/>
+  <text x="195" y="347" text-anchor="middle" class="code">Alex → 10</text>
+  <line x1="75" y1="361" x2="315" y2="361" stroke="#98a69e"/>
+  <rect x="65" y="368" width="260" height="29" rx="3" class="hit"/>
+  <text x="195" y="388" text-anchor="middle" class="code">Bob → 20</text>
+  <text x="195" y="430" text-anchor="middle" class="small">命中索引项，得到主键 id = 20</text>
+
+  <path d="M 340 385 C 425 385, 435 310, 505 310" class="line"/>
+  <text x="422" y="350" class="small rust">回表</text>
+
+  <text x="510" y="158" class="label">2. 聚簇索引 PRIMARY(id)</text>
+  <text x="510" y="182" class="small">叶子页就是数据页，整行记录存放在这里</text>
+
+  <rect x="515" y="205" width="245" height="54" rx="5" class="node"/>
+  <text x="637" y="239" text-anchor="middle" class="code">root | id 10 .. 30</text>
+  <path d="M 637 259 L 637 312" class="line"/>
+
+  <rect x="465" y="317" width="345" height="130" rx="5" class="leaf"/>
+  <text x="637" y="345" text-anchor="middle" class="label">聚簇索引叶子页</text>
+  <rect x="480" y="358" width="315" height="32" rx="3" class="row"/>
+  <text x="637" y="379" text-anchor="middle" class="code">10 | Alex | 28</text>
+  <rect x="480" y="398" width="315" height="32" rx="3" class="hit"/>
+  <text x="637" y="419" text-anchor="middle" class="code">20 | Bob | 35</text>
+  <text x="637" y="444" text-anchor="middle" class="small">一次主键定位后读取完整行</text>
+
+  <path d="M 810 382 C 865 382, 873 310, 925 310" class="line"/>
+  <text x="850" y="350" class="small rust">返回行</text>
+  <rect x="910" y="270" width="210" height="92" rx="5" class="hit"/>
+  <text x="1015" y="302" text-anchor="middle" class="label">结果</text>
+  <text x="1015" y="329" text-anchor="middle" class="code">id=20, Bob, 35</text>
+  <text x="1015" y="350" text-anchor="middle" class="small">回表完成</text>
+
+  <path d="M 195 465 L 195 528" class="dash"/>
+  <rect x="55" y="535" width="430" height="82" rx="5" class="hit"/>
+  <text x="75" y="566" class="label teal">若查询为 SELECT id, name</text>
+  <text x="75" y="592" class="small">需要的列全在 idx_name 中，直接在二级索引返回，称为覆盖索引，通常少一次回表。</text>
+
+  <rect x="515" y="535" width="605" height="82" rx="5" class="row"/>
+  <text x="535" y="566" class="label">判断口诀</text>
+  <text x="535" y="592" class="small">先看 WHERE 能命中哪个索引，再看 SELECT 的列是否都被索引覆盖。回表次数与结果集大小直接相关。</text>
+
+  <text x="60" y="700" class="small">依据：MySQL 8.4 Reference Manual, Clustered and Secondary Indexes; Multiple-Column Indexes; Covering Index。</text>
+</svg>

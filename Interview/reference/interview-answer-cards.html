@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="MySQL 索引、MVCC、锁与 Redis 面试问题的 60 到 90 秒回答卡。"
+    />
+    <title>MySQL + Redis 面试回答卡</title>
+    <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../assets/course.css" />
+  </head>
+  <body class="reference">
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="../index.html">MySQL + Redis · 面试教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="mysql-redis-interview-guide.html">综合手册</a>
+          <a href="glossary.html">术语表</a>
+          <a href="../lessons/0004-redis-data-types.html">Redis 类型课</a>
+          <a href="../lessons/0001-index-and-explain.html">索引课</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Reference · Answer Cards</p>
+          <h1>面试前只练这十一张回答卡</h1>
+          <p class="lede">
+            每张卡都以“结论、机制、例子、边界”组织。先盖住答案口述，再逐句核对。
+            目标不是一字不差，而是因果链完整。
+          </p>
+          <p class="small">
+            综合依据：
+            <a href="mysql-redis-interview-guide.html">MySQL + Redis 面试手册</a>
+          </p>
+        </header>
+
+        <article class="article">
+          <section class="answer-card" aria-labelledby="card-index">
+            <h3 id="card-index">1. 联合索引怎么用？</h3>
+            <p class="answer">
+              <strong>结论：</strong>索引 <code>(user_id, status, created_at)</code>
+              能支持最左前缀。按 <code>user_id</code>、<code>user_id + status</code>、
+              三列条件都能查找；只按 <code>status</code> 不能走该索引的连续查找。
+              <strong>机制：</strong>B+ 树按联合键顺序排序，跳过前导列就失去连续有序区间。
+              <strong>例子：</strong><code>user_id=42 AND status=1 ORDER BY created_at</code>
+              可利用前两列等值定位，并承接第三列排序。
+              <strong>边界：</strong>范围列之后的列、函数、隐式类型转换和返回列覆盖都要看
+              <code>EXPLAIN</code>，不能只靠口诀。
+            </p>
+          </section>
+
+          <section class="answer-card" aria-labelledby="card-explain">
+            <h3 id="card-explain">2. EXPLAIN 你最看哪些字段？</h3>
+            <p class="answer">
+              <strong>结论：</strong>我重点看访问方式、实际索引、估算行数、过滤比例和额外动作。
+              <strong>机制：</strong><code>type</code> 说明访问路径，<code>key</code>
+              是最终选择，<code>rows</code> 和 <code>filtered</code> 帮判断扫描成本，
+              <code>Extra</code> 暴露覆盖、排序、临时表等信号。
+              <strong>例子：</strong><code>Using index</code> 通常说明索引覆盖查询列；
+              <code>Using filesort</code> 说明需要额外排序，但不代表一定落盘。
+              <strong>边界：</strong><code>rows</code> 是估算值，优化器还与统计信息相关；
+              最终结合真实数据分布、慢日志和 <code>EXPLAIN ANALYZE</code>。
+            </p>
+          </section>
+
+          <section class="answer-card" aria-labelledby="card-mvcc">
+            <h3 id="card-mvcc">3. MVCC 怎么工作？</h3>
+            <p class="answer">
+              <strong>结论：</strong>InnoDB 用多版本和 Read View 让普通查询读取适合自己快照的版本。
+              <strong>机制：</strong>行内有最后修改事务 ID 和回滚指针，旧值在 undo log；
+              查询按 Read View 判断当前版本是否可见，不可见就沿版本链回溯。
+              <strong>例子：</strong>RR 下 T1 第一次普通读看到 100，T2 改成 200 并提交，
+              T1 再普通读仍看到 100。
+              <strong>边界：</strong>锁定读和 DML 是当前读，会读最新版本并加锁；
+              长事务会让 undo 和旧版本无法及时 purge。
+            </p>
+          </section>
+
+          <section class="answer-card" aria-labelledby="card-rr">
+            <h3 id="card-rr">4. RR 与 RC 的差别？</h3>
+            <p class="answer">
+              <strong>结论：</strong>两者的快照建立频率和锁行为不同。
+              <strong>机制：</strong>RR 下同一事务普通一致性读通常复用第一次读建立的快照；
+              RC 下每次普通一致性读建立新快照。
+              <strong>例子：</strong>RC 中同一事务第二次 SELECT 可能看到其他事务刚提交的新值。
+              <strong>边界：</strong>RR 下普通 SELECT 与锁定读也可能看到不同状态；
+              RC 通常禁用搜索和索引扫描的间隙锁，因此更容易出现幻影插入。
+            </p>
+          </section>
+
+          <section class="answer-card" aria-labelledby="card-lock">
+            <h3 id="card-lock">5. 记录锁、间隙锁、Next-Key Lock 怎么区分？</h3>
+            <p class="answer">
+              <strong>结论：</strong>记录锁锁索引项，间隙锁锁记录之间的空隙，
+              Next-Key Lock 是记录锁加该记录前面的间隙锁。
+              <strong>机制：</strong>InnoDB 锁的是索引访问路径；间隙锁主要阻止插入，
+              而且不同事务的间隙锁可以共存。
+              <strong>例子：</strong>唯一索引等值命中已有 id=10，通常只需记录锁；
+              在 11 与 13 之间找不存在的 12，通常要对间隙加锁；
+              范围扫描常形成 Next-Key Lock。
+              <strong>边界：</strong>隔离级别、唯一性、查询是否命中单值、实际选择哪个索引都会改变锁范围。
+            </p>
+          </section>
+
+          <section class="answer-card" aria-labelledby="card-deadlock">
+            <h3 id="card-deadlock">6. 怎么处理 MySQL 死锁？</h3>
+            <p class="answer">
+              <strong>结论：</strong>死锁是锁等待环，InnoDB 会检测并回滚牺牲者，应用要能有限重试。
+              <strong>机制：</strong>两个事务分别持有对方需要的锁，并互相等待。
+              <strong>例子：</strong>T1 先锁账户 1 再锁 2，T2 反向操作。
+              <strong>边界：</strong>根治方向是缩短事务、统一访问顺序、让条件命中索引、减少锁范围；
+              单次死锁回滚不是数据库坏了，无限重试和事务内 RPC 才是更危险的设计。
+            </p>
+          </section>
+
+          <section class="answer-card" aria-labelledby="card-cache-consistency">
+            <h3 id="card-cache-consistency">7. 如何保证 MySQL 和 Redis 一致？</h3>
+            <p class="answer">
+              <strong>结论：</strong>通常不承诺强一致，而是定义可接受陈旧上限。
+              <strong>机制：</strong>cache-aside 读取时回源回填，写数据库后删除缓存，TTL 兜底；
+              但数据库提交和缓存删除不是原子事务。
+              <strong>例子：</strong>慢读先读到 v1，写请求提交 v2 并删除缓存，慢读随后把 v1 回填，
+              缓存又变旧。
+              <strong>边界：</strong>延迟双删只能缩短窗口；更强方案需要版本号、逻辑过期、CDC 失效
+              或强一致读绕过缓存，均要付出复杂度或延迟。
+            </p>
+          </section>
+
+          <section class="answer-card" aria-labelledby="card-cache-failure">
+            <h3 id="card-cache-failure">8. 穿透、击穿、雪崩分别怎么处理？</h3>
+            <p class="answer">
+              <strong>结论：</strong>三者共同点都是让 MySQL 收到异常回源流量，但触发方式不同。
+              <strong>机制：</strong>穿透是不存在的 key 一直 miss；击穿是单个热点 key 失效后并发重建；
+              雪崩是大量 key 同时失效或 Redis 整体不可用。
+              <strong>例子：</strong>穿透用负缓存、布隆过滤；击穿用单飞和互斥重建；
+              雪崩用 TTL 抖动、限流、熔断和降级。
+              <strong>边界：</strong>还要防负缓存挡住后来创建的数据、锁重建失败、降级返回是否可接受。
+            </p>
+          </section>
+
+          <section class="answer-card" aria-labelledby="card-data-types">
+            <h3 id="card-data-types">9. Redis 数据类型怎么选？</h3>
+            <p class="answer">
+              <strong>结论：</strong>先看访问模式，再看复杂度与可靠性，不从类型名词出发。
+              <strong>机制：</strong>单值或计数用 String；字段级对象用 Hash；简单顺序用 List；
+              精确唯一集合用 Set；分数排序用 Sorted Set；需要消费组和 ACK 的事件流用 Stream。
+              <strong>例子：</strong>排行榜用 <code>ZADD</code> / <code>ZRANK</code>；
+              签到用 Bitmap；近似 UV 用 HyperLogLog；附近门店用 Geospatial。
+              <strong>边界：</strong><code>HGETALL</code>、大集合交集、Bitmap 全量计数都可能变重；
+              HyperLogLog 只能近似计数，不能取回成员。
+            </p>
+          </section>
+
+          <section class="answer-card" aria-labelledby="card-persistence">
+            <h3 id="card-persistence">10. Redis 持久化和集群能保证什么？</h3>
+            <p class="answer">
+              <strong>结论：</strong>Redis 有持久化和高可用，但不是关系数据库级的强一致事实源。
+              <strong>机制：</strong>RDB 是时间点快照，AOF 记录写命令并按配置 fsync；
+              Cluster 使用异步复制，主节点故障切换可能丢掉尚未复制的写。
+              <strong>例子：</strong>主节点回复写入后崩溃，副本尚未收到，故障切换后这笔写可能消失。
+              <strong>边界：</strong>缓存应可从 MySQL 重建；关键数据要么以数据库为事实源，
+              要么接受 Redis 的持久性边界并做对账。
+            </p>
+          </section>
+
+          <section class="answer-card" aria-labelledby="card-lock-redis">
+            <h3 id="card-lock-redis">11. Redis 分布式锁足够安全吗？</h3>
+            <p class="answer">
+              <strong>结论：</strong>能解决一部分互斥问题，但不能只靠一把会过期的 Redis key
+              证明业务绝不重复执行。
+              <strong>机制：</strong>获取锁用 <code>SET key token NX PX ttl</code>，
+              解锁校验 token；主从异步复制和锁过期都可能让两个执行者重叠。
+              <strong>例子：</strong>执行者停顿超过 TTL，锁被 B 获取，A 恢复后仍可能继续写。
+              <strong>边界：</strong>需要 fencing token、幂等、下游拒绝旧 token；
+              Redlock 提高跨节点安全性，也不能替代业务正确性。
+            </p>
+          </section>
+
+          <aside class="source-box" aria-labelledby="sources">
+            <h3 id="sources">核对资料</h3>
+            <p>
+              MySQL 侧参考
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/innodb-consistent-read.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Consistent Nonlocking Reads
+              </a>
+              与
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/innodb-locking.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                InnoDB Locking
+              </a>
+              ；Redis 侧参考
+              <a
+                href="https://redis.io/docs/latest/develop/data-types/compare-data-types/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Compare data types
+              </a>
+              、
+              <a
+                href="https://redis.io/docs/latest/develop/use-cases/cache-aside/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                cache-aside
+              </a>
+              与
+              <a
+                href="https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Distributed locks
+              </a>
+              。
+            </p>
+          </aside>
+
+          <p class="teacher-note">
+            哪张卡连续两次说不顺，就回到综合手册对应章节。也可以直接让教学代理扮演面试官追问。
+          </p>
+        </article>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>Reference · Answer Cards</span>
+        <a href="mysql-redis-interview-guide.html">返回综合手册</a>
+      </div>
+    </footer>
+  </body>
+</html>

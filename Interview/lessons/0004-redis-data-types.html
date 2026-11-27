@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="从访问模式理解 Redis String、Hash、List、Set、Sorted Set、Stream、Bitmap、HyperLogLog 与 Geospatial 数据类型。"
+    />
+    <title>Lesson 04 · Redis 数据类型</title>
+    <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../assets/course.css" />
+    <script src="../assets/quiz.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="../index.html">MySQL + Redis · 面试教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="0003-redis-cache.html">上一课：Redis 缓存</a>
+          <a href="../reference/mysql-redis-interview-guide.html">综合手册</a>
+          <a href="../reference/interview-answer-cards.html">回答卡</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Lesson 04 · Redis Data Types</p>
+          <h1>先看访问模式，再选 Redis 类型</h1>
+          <p class="lede">
+            这一课只练一个动作：把“我要存什么”改写成“我要按什么方式访问”，
+            然后选择命令、复杂度和容量边界都合适的 Redis 数据结构。
+          </p>
+          <div class="meta-row">
+            <span>约 8 分钟</span>
+            <span>目标：为场景选择数据类型</span>
+            <span>前置知识：缓存与 TTL</span>
+          </div>
+        </header>
+
+        <div class="content-grid">
+          <article class="article">
+            <section aria-labelledby="map">
+              <h2 id="map">一、先问三个问题</h2>
+              <ol>
+                <li><strong>是单值、对象，还是一组成员？</strong>决定 String、Hash 或集合类。</li>
+                <li><strong>需要顺序、排名，还是可重放事件？</strong>决定 List、Sorted Set 或 Stream。</li>
+                <li><strong>结果必须精确，还是可以近似？</strong>决定 Set/Bitmap 或 HyperLogLog。</li>
+              </ol>
+              <figure class="diagram-scroll">
+                <img
+                  src="../assets/redis-data-types.svg"
+                  alt="Redis 九种常用数据类型按访问模式排列，包含常用命令、典型场景与风险。"
+                />
+                <figcaption class="diagram-caption">
+                  Redis 是数据结构服务器。类型选择直接影响命令复杂度、内存、可靠性边界和后续扩展方式。
+                </figcaption>
+              </figure>
+              <p>
+                官方总览把 Redis 描述为 data structure server，并给出
+                <a
+                  href="https://redis.io/docs/latest/develop/data-types/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Data types
+                </a>
+                与
+                <a
+                  href="https://redis.io/docs/latest/develop/data-types/compare-data-types/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Compare data types
+                </a>
+                的选择指南。
+              </p>
+            </section>
+
+            <section aria-labelledby="matrix">
+              <h2 id="matrix">二、九个类型先建立一张脑内表</h2>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>类型</th>
+                      <th>核心命令</th>
+                      <th>典型场景</th>
+                      <th>面试边界</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>String</td>
+                      <td><code>SET / GET / INCR</code></td>
+                      <td>缓存、计数器、验证码</td>
+                      <td>注意大 value 与整对象更新</td>
+                    </tr>
+                    <tr>
+                      <td>Hash</td>
+                      <td><code>HSET / HGET / HINCRBY</code></td>
+                      <td>资料、购物车、字段计数</td>
+                      <td><code>HGETALL</code> 是 O(N)</td>
+                    </tr>
+                    <tr>
+                      <td>List</td>
+                      <td><code>LPUSH / RPOP / BRPOP</code></td>
+                      <td>简单队列、栈、最新 N 条</td>
+                      <td>弹出后不保留，缺少 ACK</td>
+                    </tr>
+                    <tr>
+                      <td>Set</td>
+                      <td><code>SADD / SISMEMBER / SINTER</code></td>
+                      <td>去重、标签、共同关系</td>
+                      <td>大集合运算可能很重</td>
+                    </tr>
+                    <tr>
+                      <td>Sorted Set</td>
+                      <td><code>ZADD / ZRANGE / ZRANK</code></td>
+                      <td>排行榜、优先级、延时任务</td>
+                      <td>同分时按成员字典序</td>
+                    </tr>
+                    <tr>
+                      <td>Stream</td>
+                      <td><code>XADD / XREADGROUP / XACK</code></td>
+                      <td>事件日志、消费者组</td>
+                      <td>需要管理 PEL、积压和 trim</td>
+                    </tr>
+                    <tr>
+                      <td>Bitmap</td>
+                      <td><code>SETBIT / BITCOUNT</code></td>
+                      <td>签到、活跃、权限位</td>
+                      <td>offset 过快增长会浪费空间</td>
+                    </tr>
+                    <tr>
+                      <td>HyperLogLog</td>
+                      <td><code>PFADD / PFCOUNT / PFMERGE</code></td>
+                      <td>UV、近似独立计数</td>
+                      <td>近似值，不能取回成员</td>
+                    </tr>
+                    <tr>
+                      <td>Geospatial</td>
+                      <td><code>GEOADD / GEOSEARCH</code></td>
+                      <td>附近门店、车辆、站点</td>
+                      <td>搜索成本与范围和结果数相关</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section aria-labelledby="examples">
+              <h2 id="examples">三、用命令把场景说具体</h2>
+
+              <h3>String：单值与原子计数</h3>
+              <pre><code>SET page:42 "&lt;html&gt;...&lt;/html&gt;" EX 300
+INCR rate:user:42:20261127
+EXPIRE rate:user:42:20261127 60</code></pre>
+              <p>
+                String 可以存文本、序列化对象或二进制。常见 <code>GET</code>、
+                <code>SET</code>、<code>INCR</code> 是 O(1)。但一次覆盖整个 JSON
+                会产生较大网络与序列化成本，局部字段更新可考虑 Hash 或版本支持的 JSON。
+              </p>
+
+              <h3>Hash：对象字段级读写</h3>
+              <pre><code>HSET user:42 name "Lin" vip 1 points 0
+HINCRBY user:42 points 10
+HGET user:42 points
+-- 避免对大 Hash 无条件 HGETALL</code></pre>
+              <p>
+                <code>HSET</code>、<code>HGET</code>、<code>HINCRBY</code> 常为 O(1)；
+                <code>HGETALL</code> 是 O(N)。Hash 适合字段不多、需要局部读写的对象。
+              </p>
+
+              <h3>List：简单队列，不等于可靠消息队列</h3>
+              <pre><code>LPUSH jobs:email job:1 job:2
+BRPOP jobs:email 5
+LTRIM jobs:email 0 999</code></pre>
+              <p>
+                List 两端 push/pop 很高效，<code>BRPOP</code> 可以阻塞等待。
+                但元素被弹出后就离开 List，处理进程崩溃时缺少内建 ACK 和 Pending 状态。
+                需要这些能力时优先考虑 Stream 或专业消息系统。
+              </p>
+
+              <h3>Set：精确成员关系</h3>
+              <pre><code>SADD post:7:tags db redis cache
+SISMEMBER post:7:tags redis
+SINTER user:1:follows user:2:follows</code></pre>
+              <p>
+                <code>SADD</code>、<code>SISMEMBER</code> 常为 O(1)；
+                <code>SINTER</code> 等集合运算会遍历成员，大集合上可能阻塞其他命令。
+              </p>
+
+              <h3>Sorted Set：带分数的有序集合</h3>
+              <pre><code>ZADD rank:game 120 user:1 95 user:2
+ZINCRBY rank:game 10 user:1
+ZREVRANGE rank:game 0 9 WITHSCORES
+ZRANK rank:game user:2</code></pre>
+              <p>
+                <code>ZADD</code>、<code>ZRANK</code> 通常 O(log N)，
+                <code>ZRANGE</code> 还要加上返回元素数 M。分数相同会按成员字典序排列，
+                排行榜通常用“分数 + 时间戳”或辅助字段定义并列规则。
+              </p>
+
+              <h3>Stream：追加日志、消费组与 ACK</h3>
+              <pre><code>XADD events:order * order_id 42 type paid
+XGROUP CREATE events:order billing $ MKSTREAM
+XREADGROUP GROUP billing worker-1 COUNT 10 \
+  STREAMS events:order &gt;
+XACK events:order billing 1730000000000-0</code></pre>
+              <p>
+                Stream 保存追加条目，消费组维护待确认消息。消费者读取后必须
+                <code>XACK</code>；“已投递但未确认”的消息进入 Pending Entries List。
+                生产系统还要处理消费者崩溃后的消息认领、积压监控和 trim。
+              </p>
+
+              <h3>Bitmap 与 HyperLogLog：省空间，但边界不同</h3>
+              <pre><code>SETBIT signin:202611:user42 27 1
+BITCOUNT signin:202611:user42
+
+PFADD uv:20261127 user:1 user:2 user:3
+PFCOUNT uv:20261127</code></pre>
+              <p>
+                Bitmap 要求稳定的整数位偏移，适合布尔状态；HyperLogLog 用标准误差换取固定、很小的内存，
+                Redis 官方说明其标准误差约 0.81%，最多约 12 KB，但不能回答“某个成员在不在”。
+              </p>
+
+              <div
+                class="quiz"
+                data-quiz
+                data-correct="a"
+                data-explanation="正确。Sorted Set 的成员唯一，并按 score 排序，ZADD 和 ZRANK 通常为 O(log N)。"
+              >
+                <h3>第 1 题：排行榜</h3>
+                <p class="quiz-question">需要按分数排序并查询成员名次，优先选择什么？</p>
+                <div class="quiz-options">
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="a"
+                    data-feedback=""
+                  >
+                    按分数排序选有序集合
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="b"
+                    data-feedback="List 只维护插入顺序，不会按业务分数自动排序。"
+                  >
+                    按插入顺序选有序集合
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="c"
+                    data-feedback="Set 不保存 score，无法直接做分数排名。"
+                  >
+                    按唯一成员选有序集合
+                  </button>
+                </div>
+                <p class="quiz-feedback" aria-live="polite">
+                  选择一个答案，立即得到反馈。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="choosing">
+              <h2 id="choosing">四、三个容易答错的取舍</h2>
+              <div class="compare-grid">
+                <div>
+                  <h3>List 队列 vs Stream</h3>
+                  <p>
+                    List 适合简单 FIFO、栈和最新 N 条。需要消费组、ACK、Pending、
+                    重投和多消费者分流时选 Stream。
+                  </p>
+                </div>
+                <div>
+                  <h3>Set vs HyperLogLog</h3>
+                  <p>
+                    Set 能精确判断成员是否存在，但内存随唯一元素增长。
+                    HyperLogLog 只需很小内存估算基数，但无法列出或判断单个成员。
+                  </p>
+                </div>
+              </div>
+              <div class="callout note">
+                <p>
+                  <strong>JSON、Time Series、Vector Set 要问部署环境。</strong>
+                  Redis 官方已列出这些类型，但可用性取决于 Redis 版本、发行版和模块。
+                  面试时先说经典核心类型，再补充“如果环境支持 RedisJSON/TimeSeries/Vector Set”。
+                </p>
+              </div>
+
+              <div
+                class="quiz"
+                data-quiz
+                data-correct="c"
+                data-explanation="正确。Stream 提供追加日志、消费组、ACK 和 Pending，更适合需要确认与重投的事件处理。"
+              >
+                <h3>第 2 题：需要 ACK 的事件流</h3>
+                <p class="quiz-question">消费者崩溃后还要知道哪些消息未确认，优先选择什么？</p>
+                <div class="quiz-options">
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="a"
+                    data-feedback="List 弹出即从队列移除，缺少内建 Pending 与 ACK 状态。"
+                  >
+                    只保存最新值选事件流
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="b"
+                    data-feedback="按分数排序是 Sorted Set 的职责，不是消息确认模型。"
+                  >
+                    按分数排名选事件流
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="c"
+                    data-feedback=""
+                  >
+                    可重放并确认选事件流
+                  </button>
+                </div>
+                <p class="quiz-feedback" aria-live="polite">
+                  选择一个答案，立即得到反馈。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="recall">
+              <h2 id="recall">五、60 秒自测</h2>
+              <p>
+                不看上文，为下面三个需求各选一个类型：
+                “用户资料局部更新”“近 7 天签到”“今天有多少独立访客”。
+              </p>
+              <details>
+                <summary>展开参考答案</summary>
+                <p>
+                  用户资料局部更新可用 Hash；近 7 天签到可用 Bitmap，每个用户一个 key 或按稳定用户
+                  ID 映射位；独立访客可用 HyperLogLog，接受近似误差。选择理由要说访问模式、
+                  命令复杂度和是否能接受近似或状态丢失。
+                </p>
+              </details>
+            </section>
+
+            <aside class="source-box" aria-labelledby="primary-source">
+              <h3 id="primary-source">主读材料</h3>
+              <p>
+                先读 Redis 官方
+                <a
+                  href="https://redis.io/docs/latest/develop/data-types/compare-data-types/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Compare data types
+                </a>
+                ，再按需要打开 Strings、Hashes、Lists、Sets、Sorted sets 与 Streams 的专题页。
+              </p>
+            </aside>
+
+            <p class="teacher-note">
+              如果某个类型的复杂度、过期语义或使用边界还不清楚，直接问教学代理。
+              综合手册里还有持久化、集群、分布式锁和缓存一致性的延伸。
+            </p>
+          </article>
+
+          <aside class="margin-column" aria-label="本课导航">
+            <h2>本课路线</h2>
+            <ol>
+              <li><a href="#map">三个问题</a></li>
+              <li><a href="#matrix">类型矩阵</a></li>
+              <li><a href="#examples">命令例子</a></li>
+              <li><a href="#choosing">关键取舍</a></li>
+              <li><a href="#recall">主动回忆</a></li>
+            </ol>
+            <p class="small">
+              面试表达：
+              “我先说访问模式，再说类型、命令复杂度，最后补容量或可靠性边界。”
+            </p>
+          </aside>
+        </div>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>Lesson 04 · Redis Data Types</span>
+        <a href="../reference/mysql-redis-interview-guide.html">打开综合手册</a>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="用 cache-aside、旧值回填竞态和故障地图理解 Redis 缓存一致性、击穿、穿透与雪崩。"
+    />
+    <title>Lesson 03 · Redis 缓存与故障</title>
+    <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../assets/course.css" />
+    <script src="../assets/quiz.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="../index.html">MySQL + Redis · 面试教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="0002-mvcc-and-locks.html">上一课：MVCC 与锁</a>
+          <a href="0004-redis-data-types.html">下一课：数据类型</a>
+          <a href="../reference/mysql-redis-interview-guide.html">综合手册</a>
+          <a href="../reference/interview-answer-cards.html">回答卡</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Lesson 03 · Redis Cache</p>
+          <h1>缓存题的高分点，是故障边界</h1>
+          <p class="lede">
+            这一课只练一个设计动作：把 Redis 放回真实读写时序中，
+            说清它缓存什么、允许旧多久、失效时谁来保护 MySQL。
+          </p>
+          <div class="meta-row">
+            <span>约 8 分钟</span>
+            <span>目标：设计并审查 cache-aside</span>
+            <span>前置知识：Redis GET / SET / TTL、MySQL</span>
+          </div>
+        </header>
+
+        <div class="content-grid">
+          <article class="article">
+            <section aria-labelledby="normal">
+              <h2 id="normal">一、先画正常路径</h2>
+              <figure class="diagram-scroll">
+                <img
+                  src="../assets/redis-cache-path.svg"
+                  alt="Redis cache-aside 正常读路径、正常写路径，以及读请求回填旧值时与写请求冲突的竞态。"
+                />
+                <figcaption class="diagram-caption">
+                  cache-aside 的核心不是“有缓存”，而是读写路径分别如何回源、回填和失效。
+                </figcaption>
+              </figure>
+
+              <pre><code>read(key):
+  value = redis.GET(key)
+  if value exists:
+    return value
+
+  row = mysql.SELECT(key)
+  if row exists:
+    redis.SET(key, row, EX=ttl + random_jitter)
+  else:
+    redis.SET(key, "NULL", EX=short_negative_ttl)
+  return row
+
+write(key, value):
+  mysql.UPDATE(key, value)
+  redis.DEL(key)</code></pre>
+              <p>
+                常见写法是“写数据库后删除缓存”，因为删除比更新更幂等，
+                也能避免并发写时旧对象覆盖新对象。但删除与数据库提交不是原子操作，
+                仍然存在短暂不一致。
+              </p>
+
+              <div
+                class="quiz"
+                data-quiz
+                data-correct="b"
+                data-explanation="正确。常规策略是写成功后再删除缓存，让下一次读取从事实源重建，并由 TTL 兜底。"
+              >
+                <h3>第 1 题：写 MySQL 成功后，常规缓存动作是什么？</h3>
+                <p class="quiz-question">在 cache-aside 中，通常优先选择哪一步？</p>
+                <div class="quiz-options">
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="a"
+                    data-feedback="更新缓存也可能被并发旧值覆盖，且需要处理缓存对象结构与重试。"
+                  >
+                    同步更新缓存键值
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="b"
+                    data-feedback=""
+                  >
+                    安全删除缓存键值
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="c"
+                    data-feedback="缓存失效时应降级保护数据库，而不是让所有请求同时失去缓存保护。"
+                  >
+                    停止全部缓存读写
+                  </button>
+                </div>
+                <p class="quiz-feedback" aria-live="polite">
+                  选择一个答案，立即得到反馈。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="consistency">
+              <h2 id="consistency">二、旧值为什么可能回来</h2>
+              <p>看图中的竞态：</p>
+              <ol>
+                <li>R1 缓存未命中，从 MySQL 读到旧值 v1。</li>
+                <li>W 写入新值 v2，提交成功，然后删除缓存。</li>
+                <li>R1 此时才把 v1 回填 Redis。</li>
+              </ol>
+              <p>
+                结果 Redis 又出现旧值。单次“延迟双删”能缩短常见窗口，
+                但它依赖延迟估计，也不能处理所有重试、主从延迟和进程暂停。
+              </p>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>业务要求</th>
+                      <th>可选方案</th>
+                      <th>代价</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>允许秒级旧值</td>
+                      <td>TTL 抖动 + 写后删除</td>
+                      <td>实现简单，但存在竞态窗口</td>
+                    </tr>
+                    <tr>
+                      <td>旧值窗口必须更短</td>
+                      <td>版本号、逻辑过期、CDC/binlog 失效</td>
+                      <td>系统复杂度提高，需要处理重复事件</td>
+                    </tr>
+                    <tr>
+                      <td>读必须是最新值</td>
+                      <td>绕过缓存读主库，或加分布式读屏障</td>
+                      <td>损失缓存收益，可用性和延迟成本上升</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="callout warn">
+                <p>
+                  <strong>不要宣称“延迟双删保证强一致”。</strong>
+                  更可信的回答是先定义可接受的陈旧上限，再说用哪种机制把窗口压到业务阈值内。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="failure-map">
+              <h2 id="failure-map">三、四类故障要分开答</h2>
+              <figure class="diagram-scroll">
+                <img
+                  src="../assets/redis-failure-map.svg"
+                  alt="Redis 缓存穿透、击穿、雪崩和一致性问题的现象、机制及处理组合。"
+                />
+                <figcaption class="diagram-caption">
+                  名词只是入口。回答时继续说明并发规模、保护哪一层、降级后哪些请求会失败。
+                </figcaption>
+              </figure>
+
+              <div
+                class="quiz"
+                data-quiz
+                data-correct="c"
+                data-explanation="正确。热点 key 失效的核心风险是大量请求并发重建同一份数据，首要是合并回源。"
+              >
+                <h3>第 2 题：热点 key 刚过期</h3>
+                <p class="quiz-question">大量请求同时未命中时，最直接的保护动作是什么？</p>
+                <div class="quiz-options">
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="a"
+                    data-feedback="这会让数据库承受与其他请求相同的重复查询，无法合并热点重建。"
+                  >
+                    逐个请求分别回源
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="b"
+                    data-feedback="永不过期会转成一致性与内存问题，不是热点失效的标准答案。"
+                  >
+                    永久禁止该键过期
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="c"
+                    data-feedback=""
+                  >
+                    合并热点回源请求
+                  </button>
+                </div>
+                <p class="quiz-feedback" aria-live="polite">
+                  选择一个答案，立即得到反馈。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="redis-failure">
+              <h2 id="redis-failure">四、Redis 自己挂了怎么办</h2>
+              <p>
+                Redis Cluster 使用哈希槽分布 key，但节点间复制是异步的。
+                主节点在故障切换前未复制成功的写可能丢失。因此 Redis 适合做可重建缓存，
+                不应被面试回答描述成“自动强一致事实源”。
+              </p>
+              <ul>
+                <li>缓存整体不可用时，回源前先限流、熔断，保护 MySQL。</li>
+                <li>允许旧值的接口可用本地缓存或静态降级，强一致接口转主库或报错。</li>
+                <li>为大促、重启和主从切换准备预热、容量余量与故障演练。</li>
+              </ul>
+              <p>
+                分布式锁也不能因为“放在 Redis 里”就自动安全。
+                锁过期后持有者可能还在执行，所以长任务要使用 fencing token
+                或让下游拒绝过期持有者的写。
+              </p>
+            </section>
+
+            <section aria-labelledby="recall">
+              <h2 id="recall">五、60 秒自测</h2>
+              <p>
+                不看上文，用“结论、机制、例子、边界”回答：
+                “写 MySQL 后删 Redis，为什么仍可能不一致？”
+              </p>
+              <details>
+                <summary>展开参考答案</summary>
+                <p>
+                  结论是 cache-aside 只提供有界陈旧，不提供强一致。机制是数据库提交与缓存删除不在一个事务里；
+                  例如慢读先读到旧值，写请求更新数据库并删除缓存后，慢读再把旧值回填。
+                  可用 TTL、版本号、CDC 或读屏障缩短窗口，但都要付出复杂度或延迟成本。
+                </p>
+              </details>
+            </section>
+
+            <aside class="source-box" aria-labelledby="primary-source">
+              <h3 id="primary-source">主读材料</h3>
+              <p>
+                先读 Redis 官方
+                <a
+                  href="https://redis.io/docs/latest/develop/use-cases/cache-aside/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  cache-aside
+                </a>
+                ，再读
+                <a
+                  href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Cluster specification
+                </a>
+                中的异步复制说明。
+              </p>
+            </aside>
+
+            <p class="teacher-note">
+              如果缓存竞态、击穿或 Redis 故障切换还有不清楚的地方，直接问教学代理。
+              综合手册会把索引、MVCC、锁和 Redis 串成完整面试回答。
+            </p>
+          </article>
+
+          <aside class="margin-column" aria-label="本课导航">
+            <h2>本课路线</h2>
+            <ol>
+              <li><a href="#normal">正常路径</a></li>
+              <li><a href="#consistency">旧值竞态</a></li>
+              <li><a href="#failure-map">四类故障</a></li>
+              <li><a href="#redis-failure">Redis 故障</a></li>
+              <li><a href="#recall">主动回忆</a></li>
+            </ol>
+            <p class="small">
+              面试表达：
+              “Redis 是可由 MySQL 重建的缓存。先定义陈旧上限，再设计回源保护与降级。”
+            </p>
+          </aside>
+        </div>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>Lesson 03 · Redis Cache</span>
+        <a href="0004-redis-data-types.html">继续：Redis 数据类型</a>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 830" role="img" aria-labelledby="title desc">
+  <title id="title">Redis 缓存四类常见故障地图</title>
+  <desc id="desc">对比缓存穿透、击穿、雪崩与一致性问题：分别说明现象、机制和首选处理。</desc>
+  <defs>
+    <style>
+      .bg { fill: #f3f5f2; }
+      .panel { fill: #fffef9; stroke: #ccd4cc; stroke-width: 1.5; }
+      .one { fill: #e3ebf2; stroke: #315f88; stroke-width: 1.8; }
+      .two { fill: #dcece7; stroke: #086b63; stroke-width: 1.8; }
+      .three { fill: #f3ead4; stroke: #8b681d; stroke-width: 1.8; }
+      .four { fill: #f2e2dc; stroke: #a64a2f; stroke-width: 1.8; }
+      .title { font: 700 31px "Noto Sans SC", "PingFang SC", sans-serif; fill: #15201f; }
+      .subtitle { font: 400 17px "Noto Sans SC", "PingFang SC", sans-serif; fill: #68746f; }
+      .label { font: 700 16px "Noto Sans SC", "PingFang SC", sans-serif; fill: #3f4e4b; }
+      .small { font: 400 13px "Noto Sans SC", "PingFang SC", sans-serif; fill: #68746f; }
+      .code { font: 600 13px "SFMono-Regular", "Cascadia Code", monospace; fill: #15201f; }
+      .rust { fill: #a64a2f; }
+      .teal { fill: #086b63; }
+      .blue { fill: #315f88; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="1200" height="830"/>
+  <text x="60" y="58" class="title">Redis 故障题不要只背三个名词</text>
+  <text x="60" y="88" class="subtitle">面试官真正想听：请求模式是什么、哪一层失效、数据库收到多少并发、业务允许怎样的降级。</text>
+
+  <rect x="50" y="126" width="520" height="292" rx="8" class="one"/>
+  <text x="78" y="166" class="label blue">穿透</text>
+  <text x="78" y="197" class="code">查询不存在的数据</text>
+  <text x="78" y="229" class="small">缓存永远不命中，请求持续打到 MySQL。</text>
+  <text x="78" y="260" class="small">典型来源：随机 ID 扫描、恶意请求、脏数据。</text>
+  <text x="78" y="306" class="label">处理组合</text>
+  <text x="78" y="336" class="small">短 TTL 负缓存 → 布隆过滤器 → 参数校验 → 接口限流。</text>
+  <text x="78" y="366" class="small">负缓存的 key 也必须设过期，避免“不存在”被永久固化。</text>
+  <text x="78" y="396" class="small">边界：布隆过滤器有假阳性，没有假阴性。</text>
+
+  <rect x="630" y="126" width="520" height="292" rx="8" class="two"/>
+  <text x="658" y="166" class="label teal">击穿</text>
+  <text x="658" y="197" class="code">单个热点 key 失效</text>
+  <text x="658" y="229" class="small">大量并发同时 miss，同一份数据被重复回源。</text>
+  <text x="658" y="260" class="small">危险不在“没有缓存”，而在“同时重建”。</text>
+  <text x="658" y="306" class="label">处理组合</text>
+  <text x="658" y="336" class="small">请求合并/单飞 → 互斥重建 → 逻辑过期 → 本地缓存。</text>
+  <text x="658" y="366" class="small">热点 key 还可以做副本打散、预热和主动刷新。</text>
+  <text x="658" y="396" class="small">边界：互斥锁降低回源并发，也可能增加等待和锁故障面。</text>
+
+  <rect x="50" y="452" width="520" height="292" rx="8" class="three"/>
+  <text x="78" y="492" class="label">雪崩</text>
+  <text x="78" y="523" class="code">大量 key 同时失效或 Redis 整体不可用</text>
+  <text x="78" y="555" class="small">回源流量从“缓存保护”瞬间变成“数据库洪峰”。</text>
+  <text x="78" y="586" class="small">常见触发：统一 TTL、集中预热、实例重启、网络分区。</text>
+  <text x="78" y="632" class="label">处理组合</text>
+  <text x="78" y="662" class="small">TTL 抖动 → 多级缓存 → 回源限流 → 熔断 → 静态降级。</text>
+  <text x="78" y="692" class="small">高可用不是“多放一个 Redis”，还要演练主从切换与冷启动。</text>
+  <text x="78" y="722" class="small">边界：限流会牺牲部分请求，必须由业务定义可接受的降级。</text>
+
+  <rect x="630" y="452" width="520" height="292" rx="8" class="four"/>
+  <text x="658" y="492" class="label rust">一致性</text>
+  <text x="658" y="523" class="code">MySQL 已更新，Redis 仍是旧值</text>
+  <text x="658" y="555" class="small">更新数据库与失效缓存不是单个原子事务。</text>
+  <text x="658" y="586" class="small">并发读写、重试、主从延迟都会放大窗口。</text>
+  <text x="658" y="632" class="label">处理组合</text>
+  <text x="658" y="662" class="small">TTL 兜底 → 写后删除 → 版本号/逻辑过期 → CDC 失效。</text>
+  <text x="658" y="692" class="small">强一致读绕过缓存，或让缓存只服务允许陈旧的读。</text>
+  <text x="658" y="722" class="small">边界：延迟双删只能缩短常见竞态窗口，不能证明强一致。</text>
+
+  <text x="60" y="790" class="small">依据：Redis cache-aside; Key eviction; Cluster spec。故障命名与治理组合是对缓存模式的工程归纳。</text>
+</svg>

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="MySQL 索引、MVCC、锁与 Redis 面试课程首页。"
+    />
+    <title>MySQL + Redis 面试教学工作区</title>
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="assets/course.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="index.html">MySQL + Redis · 面试教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="reference/mysql-redis-interview-guide.html">综合手册</a>
+          <a href="reference/interview-answer-cards.html">回答卡</a>
+          <a href="reference/glossary.html">术语表</a>
+          <a href="RESOURCES.md">资源</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Course Map · Backend Interview</p>
+          <h1>从机制到面试表达</h1>
+          <p class="lede">
+            先做四节短课，再把索引、MVCC、锁、Redis 数据类型和缓存串成一套可追问的答题链。
+            每节都配 SQL、时间线、图示和即时反馈。
+          </p>
+          <div class="meta-row">
+            <span>4 节短课</span>
+            <span>1 份综合手册</span>
+            <span>11 张回答卡</span>
+            <span>5 张机制图</span>
+          </div>
+        </header>
+
+        <section aria-labelledby="course-path">
+          <h2 id="course-path">推荐学习顺序</h2>
+          <ol class="flow-list">
+            <li class="write">
+              <strong>01 · 索引与执行计划</strong>
+              判断联合索引最左前缀、回表和覆盖，读懂 <code>EXPLAIN</code>。
+              <p><a href="lessons/0001-index-and-explain.html">开始第一课</a></p>
+            </li>
+            <li>
+              <strong>02 · MVCC 与锁</strong>
+              用事务时间线区分快照读与当前读，理解记录锁、间隙锁和 Next-Key Lock。
+              <p><a href="lessons/0002-mvcc-and-locks.html">开始第二课</a></p>
+            </li>
+            <li>
+              <strong>03 · Redis 缓存与故障</strong>
+              设计 cache-aside，解释旧值回填、穿透、击穿、雪崩和 Redis 故障降级。
+              <p><a href="lessons/0003-redis-cache.html">开始第三课</a></p>
+            </li>
+            <li class="write">
+              <strong>04 · Redis 数据类型</strong>
+              从访问模式选择 String、Hash、List、Set、ZSet、Stream、Bitmap、HLL 与 Geo。
+              <p><a href="lessons/0004-redis-data-types.html">开始第四课</a></p>
+            </li>
+            <li class="warn">
+              <strong>05 · 综合复习</strong>
+              用回答卡练 60 到 90 秒口述，再回手册核对机制、例子和边界。
+              <p><a href="reference/interview-answer-cards.html">打开回答卡</a></p>
+            </li>
+          </ol>
+        </section>
+
+        <section aria-labelledby="reference-map">
+          <h2 id="reference-map">快速入口</h2>
+          <div class="link-grid">
+            <a href="lessons/0004-redis-data-types.html">
+              <strong>Redis 数据类型课</strong>
+              <span>按访问模式选择 String、Hash、List、Set、ZSet、Stream、Bitmap、HLL 与 Geo</span>
+            </a>
+            <a href="reference/mysql-redis-interview-guide.html">
+              <strong>综合面试手册</strong>
+              <span>索引、MVCC、锁、Redis 类型、缓存一致性、持久化与集群</span>
+            </a>
+            <a href="reference/interview-answer-cards.html">
+              <strong>面试回答卡</strong>
+              <span>十一个高频问题的结论、机制、例子、边界</span>
+            </a>
+            <a href="reference/glossary.html">
+              <strong>术语表</strong>
+              <span>统一回表、Read View、Next-Key Lock、fencing token 等说法</span>
+            </a>
+            <a href="MISSION.md">
+              <strong>学习使命</strong>
+              <span>为什么学，以及什么表现算达成目标</span>
+            </a>
+            <a href="RESOURCES.md">
+              <strong>可信资源</strong>
+              <span>MySQL 与 Redis 官方文档及社区</span>
+            </a>
+            <a href="reference/mysql-redis-interview-guide.pdf">
+              <strong>综合手册 PDF</strong>
+              <span>打印版，适合离线复习和面试前快速翻阅</span>
+            </a>
+          </div>
+        </section>
+
+        <section aria-labelledby="practice">
+          <h2 id="practice">面试练习法</h2>
+          <ol class="step-list">
+            <li>
+              <strong>先口述</strong>
+              不查资料，60 秒回答“机制是什么”。
+            </li>
+            <li>
+              <strong>再举证</strong>
+              给一个 SQL、时间线或故障时序。
+            </li>
+            <li>
+              <strong>补边界</strong>
+              说明何时不成立、如何验证或降级。
+            </li>
+            <li>
+              <strong>做回忆</strong>
+              隔天只重做答错或卡住的题。
+            </li>
+          </ol>
+        </section>
+
+        <p class="teacher-note">
+          课程内容按 MySQL 8.4 与 Redis 官方文档整理。遇到任何一节无法用自己的话复述，
+          直接问教学代理，从卡住的那一步继续拆。
+        </p>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>Course Map · MySQL + Redis Interview</span>
+        <a href="lessons/0001-index-and-explain.html">从索引开始</a>
+      </div>
+    </footer>
+  </body>
+</html>

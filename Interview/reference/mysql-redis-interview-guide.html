@@ -1,0 +1,1255 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="面向后端与系统设计面试的 MySQL 索引、MVCC、锁、Redis 数据类型、缓存、持久化、集群与分布式锁综合手册。"
+    />
+    <title>MySQL + Redis 面试手册</title>
+    <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../assets/course.css" />
+  </head>
+  <body class="reference">
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="../index.html">MySQL + Redis · 面试教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="../lessons/0001-index-and-explain.html">索引课</a>
+          <a href="../lessons/0002-mvcc-and-locks.html">MVCC 与锁课</a>
+          <a href="../lessons/0003-redis-cache.html">Redis 课</a>
+          <a href="../lessons/0004-redis-data-types.html">Redis 类型课</a>
+          <a href="interview-answer-cards.html">回答卡</a>
+          <a href="mysql-redis-interview-guide.pdf" download>PDF</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Reference · Interview Field Guide</p>
+          <h1>MySQL 索引、MVCC、锁与 Redis 面试手册</h1>
+          <p class="lede">
+            一套从 SQL 现象追到存储机制，再落到线上后果的答题框架。
+            适合面试前通读，也适合打印后用于白板追问。
+          </p>
+          <ul class="page-toc" aria-label="页内目录">
+            <li><a href="#framework">答题框架</a></li>
+            <li><a href="#index">MySQL 索引</a></li>
+            <li><a href="#mvcc">MVCC</a></li>
+            <li><a href="#locks">锁</a></li>
+            <li><a href="#redis">Redis 与数据类型</a></li>
+            <li><a href="#consistency">缓存一致性</a></li>
+            <li><a href="#failure">缓存故障</a></li>
+            <li><a href="#cluster">持久化与集群</a></li>
+            <li><a href="#combined">综合场景</a></li>
+            <li><a href="#pitfalls">高频误区</a></li>
+          </ul>
+        </header>
+
+        <article class="article">
+          <section aria-labelledby="framework">
+            <h2 id="framework">一、先固定答题结构</h2>
+            <p>
+              面试里最危险的回答不是“不知道”，而是抛出一堆名词却没有因果链。
+              每个问题都按下面四段组织：
+            </p>
+            <ol class="step-list">
+              <li>
+                <strong>结论</strong>
+                先给判断：“这个查询能用联合索引，但可能仍要回表。”
+              </li>
+              <li>
+                <strong>机制</strong>
+                解释原因：“索引按列顺序有序，二级索引叶子存主键。”
+              </li>
+              <li>
+                <strong>例子</strong>
+                给 SQL、时间线或数据分布，让抽象结论落地。
+              </li>
+              <li>
+                <strong>边界</strong>
+                说明何时不成立，以及需要什么证据或降级。
+              </li>
+            </ol>
+            <div class="callout">
+              <p>
+                <strong>好的面试回答包含证据。</strong>
+                索引用 <code>EXPLAIN</code>，锁用隔离级别与索引区间，Redis 故障用并发模型与业务陈旧上限。
+                没有证据时，要明确说“这是待验证假设”。
+              </p>
+            </div>
+          </section>
+
+          <section aria-labelledby="index">
+            <h2 id="index">二、MySQL 索引：从查询形状到执行计划</h2>
+
+            <h3>1. InnoDB 为什么喜欢 B+ 树</h3>
+            <p>
+              B+ 树内部节点主要存键和子页指针，叶子节点存索引项并按顺序连接。
+              它的扇出大，树通常较矮，一次查询只需较少页面访问；叶子有序，也支持范围扫描。
+              MySQL 文档把 InnoDB 使用的索引统称为 B-tree 索引，面试中通常按 B+ 树的工程特征解释。
+              参见
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Clustered and Secondary Indexes
+              </a>
+              。
+            </p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>对比</th>
+                    <th>B+ 树</th>
+                    <th>哈希索引</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>等值查询</td>
+                    <td>稳定，通常按树高访问</td>
+                    <td>理想情况下很快</td>
+                  </tr>
+                  <tr>
+                    <td>范围与排序</td>
+                    <td>叶子有序，适合范围扫描</td>
+                    <td>通常不适合</td>
+                  </tr>
+                  <tr>
+                    <td>最左前缀</td>
+                    <td>由复合键排序方式支持</td>
+                    <td>要求完整哈希键</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h3>2. 聚簇索引与二级索引</h3>
+            <p>
+              InnoDB 表本身由聚簇索引组织。定义主键时，主键就是聚簇索引；
+              没有主键时，InnoDB 会选择合适的唯一非空索引，否则生成隐藏行 ID。
+              二级索引叶子节点存储索引列和主键值，因此通过二级索引拿整行通常需要“回表”。
+            </p>
+            <figure class="diagram-scroll">
+              <img
+                src="../assets/mysql-index-path.svg"
+                alt="二级索引先找到主键 id=20，再在聚簇索引中定位 Bob 的完整行；覆盖索引可以直接返回。"
+              />
+              <figcaption class="diagram-caption">
+                二级索引不是另一份完整表。它更像“索引列到主键”的有序映射。
+              </figcaption>
+            </figure>
+            <div class="callout note">
+              <p>
+                <strong>为什么主键要短？</strong>
+                每个二级索引都隐式包含主键列。主键越长，所有二级索引越大，页内能放的索引项越少，
+                缓存效率也越差。UUID 不是绝对不能用，但随机长主键的写入局部性和索引空间成本更高。
+              </p>
+            </div>
+
+            <h3>3. 联合索引与最左前缀</h3>
+            <pre><code>CREATE TABLE orders (
+  id BIGINT PRIMARY KEY,
+  user_id BIGINT NOT NULL,
+  status TINYINT NOT NULL,
+  created_at DATETIME NOT NULL,
+  total DECIMAL(10,2) NOT NULL,
+  KEY idx_user_status_created (user_id, status, created_at)
+);</code></pre>
+            <p>
+              可以把索引想成按 <code>user_id</code>、再按 <code>status</code>、再按
+              <code>created_at</code> 排序的字典。MySQL 可以用于测试全部列，
+              也可以用于测试它的最左前缀。参见
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/multiple-column-indexes.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Multiple-Column Indexes
+              </a>
+              。
+            </p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>查询条件</th>
+                    <th>索引判断</th>
+                    <th>解释</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>user_id = 42</code></td>
+                    <td>可用最左一段</td>
+                    <td><code>(user_id)</code> 是合法前缀</td>
+                  </tr>
+                  <tr>
+                    <td><code>user_id = 42 AND status = 1</code></td>
+                    <td>可用前两段</td>
+                    <td><code>(user_id, status)</code> 是合法前缀</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <code>user_id = 42 AND status = 1 ORDER BY created_at DESC</code>
+                    </td>
+                    <td>可承接排序</td>
+                    <td>前两列等值固定后，第三列在索引内有序</td>
+                  </tr>
+                  <tr>
+                    <td><code>status = 1</code></td>
+                    <td>不能用于该索引 lookup</td>
+                    <td>跳过了最左列 <code>user_id</code></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <code>user_id = 42 AND created_at &gt; '2026-01-01'</code>
+                    </td>
+                    <td>通常只能用 <code>user_id</code> 段</td>
+                    <td>跳过 <code>status</code> 后，不能把后续列当连续范围</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <code>user_id = 42 AND status &gt; 1 ORDER BY created_at</code>
+                    </td>
+                    <td>范围列之后的排序支持变弱</td>
+                    <td>需要看实际执行计划，不能只凭列在索引里判断</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="small">
+              表中“通常”是面试判断起点。优化器会结合统计信息、覆盖列、选择性和成本模型做最终决定。
+            </p>
+
+            <h3>4. 覆盖索引</h3>
+            <p>
+              当查询所需列都能从索引读取，InnoDB 可以避免按主键回表。
+              MySQL 文档将这种索引称为
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_covering_index"
+                target="_blank"
+                rel="noreferrer"
+              >
+                covering index
+              </a>
+              。例如：
+            </p>
+            <pre><code>-- 所需列都在 idx_user_status_created 中
+SELECT user_id, status, created_at
+FROM orders
+WHERE user_id = 42 AND status = 1
+ORDER BY created_at DESC;
+
+-- 可能产生大量回表
+SELECT *
+FROM orders
+WHERE user_id = 42 AND status = 1;</code></pre>
+            <p>
+              由于二级索引隐式包含主键，查询 <code>id</code> 也可能是覆盖的。
+              但不要为了覆盖所有列而无限扩宽索引：索引宽度会增加写放大、页分裂风险和缓存压力。
+            </p>
+
+            <h3>5. 用 EXPLAIN 证明，而不是猜</h3>
+            <pre><code>EXPLAIN
+SELECT id, user_id, status, created_at
+FROM orders
+WHERE user_id = 42 AND status = 1
+ORDER BY created_at DESC
+LIMIT 20;</code></pre>
+            <pre><code>-- 示意输出，实际值取决于数据分布和版本
+id       = 1
+type     = ref
+key      = idx_user_status_created
+rows     = 18
+filtered = 100.00
+Extra    = Backward index scan; Using where</code></pre>
+            <ul>
+              <li>
+                <strong><code>type</code>：</strong>访问方式。
+                <code>const</code>、<code>eq_ref</code>、<code>ref</code>、<code>range</code>
+                通常比 <code>index</code>、<code>ALL</code> 更值得进一步比较，但等级不是绝对性能排名。
+              </li>
+              <li>
+                <strong><code>key</code>：</strong>实际选择的索引。为空不代表没有可用索引，
+                也可能优化器判断扫描更便宜。
+              </li>
+              <li>
+                <strong><code>rows</code>：</strong>估算扫描行数，不是结果行数，也不是精确值。
+              </li>
+              <li>
+                <strong><code>filtered</code>：</strong>被条件过滤后剩余的估算比例。
+              </li>
+              <li>
+                <strong><code>Extra</code>：</strong><code>Using index</code> 是覆盖信号；
+                <code>Using filesort</code> 表示优化器需要额外排序策略，并不必然代表落盘。
+              </li>
+            </ul>
+            <p>
+              字段定义以 MySQL 官方
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/explain-output.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                EXPLAIN Output Format
+              </a>
+              为准。生产中还应结合 <code>EXPLAIN ANALYZE</code>、慢日志、数据分布和实际回表次数。
+            </p>
+
+            <h3>6. 索引设计检查单</h3>
+            <ul class="checklist">
+              <li>先列出高价值查询，而不是给所有列建索引。</li>
+              <li>等值过滤列通常优先，再考虑排序列和有选择性的范围列。</li>
+              <li>检查返回列是否能覆盖，但不要用无限宽索引换取一次覆盖。</li>
+              <li>避免在索引列上做函数计算或不必要的隐式类型转换。</li>
+              <li>评估写入频率、唯一约束和页面局部性，不只看读性能。</li>
+              <li>用真实数据量和参数化查询运行 <code>EXPLAIN</code>，不要只测空表。</li>
+            </ul>
+          </section>
+
+          <section aria-labelledby="mvcc">
+            <h2 id="mvcc">三、MVCC：普通读为什么能看到过去</h2>
+
+            <h3>1. 一行数据不只是“当前值”</h3>
+            <p>
+              InnoDB 会在行内维护最后修改它的事务标识和回滚指针。更新前的信息写入 undo log，
+              当前行可沿 roll pointer 找到旧版本。删除也不是立刻物理移除，而是要等对应 undo
+              不再被需要的 purge 阶段。参见
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/innodb-multi-versioning.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                InnoDB Multi-Versioning
+              </a>
+              。
+            </p>
+            <figure class="diagram-scroll">
+              <img
+                src="../assets/mysql-mvcc-locks.svg"
+                alt="当前行 C 通过回滚指针连接到 undo 中的版本 B 和 A；Read View 决定哪个事务版本可见。"
+              />
+              <figcaption class="diagram-caption">
+                版本链负责“能重建哪些过去”，Read View 负责“这次查询允许看哪些过去”。
+              </figcaption>
+            </figure>
+
+            <h3>2. Read View 的简化心智模型</h3>
+            <p>
+              Read View 可以理解为查询建立时对事务状态的快照。普通查询沿版本链找第一个可见版本；
+              如果当前行由查询开始时尚未提交的事务修改，就继续回溯。
+              具体判断会使用事务 ID、活跃事务集合和边界信息，面试中不必背源码数组，
+              但必须说明“快照建立时机”和“版本可见性”。
+            </p>
+            <div class="compare-grid">
+              <div>
+                <h3>REPEATABLE READ</h3>
+                <p>
+                  InnoDB 默认隔离级别。同一事务中，普通一致性读通常复用第一次普通读建立的快照，
+                  所以多次 SELECT 结果保持一致。
+                </p>
+              </div>
+              <div>
+                <h3>READ COMMITTED</h3>
+                <p>
+                  每次普通一致性读都建立和读取自己的新快照，因此后一条 SELECT 可能看到其他事务刚提交的新值。
+                </p>
+              </div>
+            </div>
+
+            <h3>3. 一段事务时间线</h3>
+            <pre><code>-- 初始值
+INSERT INTO account(id, balance) VALUES (1, 100);
+
+-- T1
+START TRANSACTION;
+SELECT balance FROM account WHERE id = 1; -- 100，建立快照
+
+-- T2
+UPDATE account SET balance = 200 WHERE id = 1;
+COMMIT;
+
+-- T1 继续
+SELECT balance FROM account WHERE id = 1; -- RR 下仍为 100
+SELECT balance FROM account WHERE id = 1 FOR UPDATE; -- 当前读，200，并加锁
+UPDATE account SET balance = 300 WHERE id = 1; -- 基于最新版本修改
+COMMIT;</code></pre>
+            <div class="callout warn">
+              <p>
+                <strong>MVCC 主要解决普通读的并发可见性。</strong>
+                它不是“所有 SQL 都读历史快照”。<code>UPDATE</code>、<code>DELETE</code>、
+                <code>FOR UPDATE</code> 和 <code>FOR SHARE</code> 属于当前读，读最新版本并处理锁。
+              </p>
+            </div>
+
+            <h3>4. 长事务为什么会拖坏系统</h3>
+            <p>
+              MySQL 文档明确建议及时提交只做一致性读的事务。
+              长事务持有的旧快照可能让对应 update undo 长时间无法清理，
+              undo 表空间持续增长，purge 落后，历史版本越来越多。
+              这不只是“连接占着”，还会增加存储和读取版本链的成本。
+            </p>
+            <p>
+              回答“MVCC 有什么代价”时，可以从三处说：保留旧版本占空间、长快照阻塞 purge、
+              查询沿版本链回溯增加 CPU 与内存压力。
+            </p>
+          </section>
+
+          <section aria-labelledby="locks">
+            <h2 id="locks">四、InnoDB 锁：锁的是索引访问路径</h2>
+
+            <h3>1. 基础锁类型</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>锁</th>
+                    <th>作用</th>
+                    <th>典型出现</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>共享锁 S</td>
+                    <td>允许持有者读一行，其他事务可同时持有 S，但不能拿 X</td>
+                    <td><code>SELECT ... FOR SHARE</code></td>
+                  </tr>
+                  <tr>
+                    <td>排他锁 X</td>
+                    <td>允许持有者更新或删除，其他事务的 S / X 请求等待</td>
+                    <td><code>SELECT ... FOR UPDATE</code>、UPDATE、DELETE</td>
+                  </tr>
+                  <tr>
+                    <td>意向锁 IS / IX</td>
+                    <td>表级标记“有人准备在某行加 S / X 锁”</td>
+                    <td>加行锁前自动获取</td>
+                  </tr>
+                  <tr>
+                    <td>记录锁</td>
+                    <td>锁住一个存在的索引记录</td>
+                    <td>唯一索引等值命中一行</td>
+                  </tr>
+                  <tr>
+                    <td>间隙锁</td>
+                    <td>阻止向索引记录之间的空隙插入</td>
+                    <td>范围扫描、非唯一索引条件、缺失记录查找</td>
+                  </tr>
+                  <tr>
+                    <td>Next-Key Lock</td>
+                    <td>记录锁 + 该记录前面的间隙锁</td>
+                    <td>默认 RR 下常见范围扫描</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              锁类型的权威定义见 MySQL
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/innodb-locking.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                InnoDB Locking
+              </a>
+              。意向锁是表级锁，主要用来让表锁和行锁能够快速判断兼容性，
+              并不会把整张表的数据行都锁住。
+            </p>
+
+            <h3>2. 索引值 10、11、13、20 的区间</h3>
+            <p>Next-Key Lock 的经典区间可写成：</p>
+            <div class="formula">
+              (-∞, 10] &nbsp; (10, 11] &nbsp; (11, 13] &nbsp; (13, 20] &nbsp; (20, +∞)
+            </div>
+            <p>
+              如果事务 A 对包含 12 的区间加 Next-Key Lock，事务 B 插入 12 可能等待。
+              间隙锁的主要目的不是阻止“读取间隙”，而是阻止其他事务往间隙里插入新键，
+              从而保护范围查询的可重复语义。
+            </p>
+            <p>
+              间隙锁有反直觉之处：不同事务可以在同一间隙持有间隙锁，S 与 X 间隙锁也不彼此冲突。
+              它们真正冲突的是插入意图。这来自官方文档对 gap lock “purely inhibitive” 的说明。
+            </p>
+
+            <h3>3. 三个查询，不同锁边界</h3>
+            <pre><code>-- A. 唯一索引等值命中一个存在记录
+SELECT * FROM t WHERE id = 10 FOR UPDATE;
+-- 通常只锁 id=10 的索引记录，不需要锁前面的间隙
+
+-- B. 唯一索引等值查找一个不存在的记录
+SELECT * FROM t WHERE id = 12 FOR UPDATE;
+-- 通常需要在 11 与 13 之间建立间隙锁，防止另一个事务插入 12
+
+-- C. 范围扫描
+SELECT * FROM t WHERE id BETWEEN 11 AND 20 FOR UPDATE;
+-- 访问范围内的索引记录和间隙，常见 Next-Key Lock
+
+-- D. 非唯一索引条件
+SELECT * FROM t WHERE status = 1 FOR UPDATE;
+-- 即使只命中少量行，也要看索引和范围扫描路径，不能默认只有记录锁</code></pre>
+
+            <div class="callout note">
+              <p>
+                <strong>隔离级别会改变间隙锁行为。</strong>
+                READ COMMITTED 下，搜索和索引扫描通常禁用间隙锁，只保留外键约束和重复键检查所需的间隙锁；
+                READ COMMITTED 也允许幻影行出现。默认 RR 的范围扫描则常用 Next-Key Lock 阻止幻影插入。
+              </p>
+            </div>
+
+            <h3>4. 死锁与重试</h3>
+            <pre><code>-- T1
+START TRANSACTION;
+UPDATE account SET balance = balance - 10 WHERE id = 1;
+UPDATE account SET balance = balance + 10 WHERE id = 2;
+
+-- T2 同时反向执行
+START TRANSACTION;
+UPDATE account SET balance = balance - 5 WHERE id = 2;
+UPDATE account SET balance = balance + 5 WHERE id = 1;</code></pre>
+            <p>
+              两个事务各持有一把锁并等待对方，形成等待环。InnoDB 默认检测死锁并回滚一个牺牲者。
+              应用必须处理可重试事务，但不能无限重试；重试还应保证业务幂等。
+              官方建议包括缩短事务、统一多表和多行访问顺序、为
+              <code>UPDATE ... WHERE</code> 条件建立合适索引。参见
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/innodb-deadlocks.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Deadlocks in InnoDB
+              </a>
+              。
+            </p>
+            <p>
+              定位线上死锁时看 <code>SHOW ENGINE INNODB STATUS</code> 的最近死锁段，
+              关注事务 SQL、等待锁模式、索引、记录和锁等待超时设置。
+            </p>
+          </section>
+
+          <section aria-labelledby="redis">
+            <h2 id="redis">五、Redis：数据类型、复杂度与角色</h2>
+
+            <h3>1. 先把它看成数据结构服务器</h3>
+            <p>
+              Redis 官方把自身描述为 data structure server。面试时只回答“Redis 是缓存”
+              会丢掉它的核心价值：同一个 key 可以关联 String、Hash、List、Set、Sorted Set、
+              Stream 等结构，每种结构把某类访问模式做成了原生操作。
+              参见
+              <a
+                href="https://redis.io/docs/latest/develop/data-types/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Redis Data types
+              </a>
+              与
+              <a
+                href="https://redis.io/docs/latest/develop/data-types/compare-data-types/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Compare data types
+              </a>
+              。
+            </p>
+            <figure class="diagram-scroll">
+              <img
+                src="../assets/redis-data-types.svg"
+                alt="Redis 九种常用类型按访问模式排列，包含常用命令、典型场景和主要风险。"
+              />
+              <figcaption class="diagram-caption">
+                先判断访问模式，再看命令复杂度与可靠性边界。不要按名词顺序死记。
+              </figcaption>
+            </figure>
+
+            <h3>2. 九种高频类型</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>类型</th>
+                    <th>结构</th>
+                    <th>常用命令与复杂度</th>
+                    <th>典型场景</th>
+                    <th>主要边界</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>String</td>
+                    <td>字节序列、整数、浮点或位向量</td>
+                    <td><code>GET</code> / <code>SET</code> / <code>INCR</code> 常为 O(1)</td>
+                    <td>缓存、验证码、计数器、限流</td>
+                    <td>大 value 放大网络与内存成本；整对象覆盖更新较粗</td>
+                  </tr>
+                  <tr>
+                    <td>Hash</td>
+                    <td>同一 key 下的 field-value 集合</td>
+                    <td><code>HGET</code> / <code>HSET</code> O(1)，<code>HGETALL</code> O(N)</td>
+                    <td>用户资料、购物车、字段计数</td>
+                    <td>大 Hash 的全量读取很重；字段级 TTL 取决于版本</td>
+                  </tr>
+                  <tr>
+                    <td>List</td>
+                    <td>按插入顺序排列的字符串序列</td>
+                    <td>两端 push/pop 高效；<code>LINDEX</code>、<code>LRANGE</code> 与位置和范围有关</td>
+                    <td>简单 FIFO、栈、最新 N 条</td>
+                    <td>弹出即删除，缺少消费组 ACK 和 Pending 状态</td>
+                  </tr>
+                  <tr>
+                    <td>Set</td>
+                    <td>无序、唯一字符串集合</td>
+                    <td><code>SADD</code> / <code>SISMEMBER</code> O(1)，集合运算为 O(N) 级</td>
+                    <td>标签、去重、共同关注</td>
+                    <td>大集合的 <code>SINTER</code> / <code>SUNION</code> 可能阻塞其他命令</td>
+                  </tr>
+                  <tr>
+                    <td>Sorted Set</td>
+                    <td>唯一成员 + 浮点 score</td>
+                    <td><code>ZADD</code> / <code>ZRANK</code> 通常 O(log N)，<code>ZRANGE</code> 再加返回数</td>
+                    <td>排行榜、优先级、延时任务</td>
+                    <td>同 score 按成员字典序；延时任务还要处理重复领取</td>
+                  </tr>
+                  <tr>
+                    <td>Stream</td>
+                    <td>带单调 ID 的追加事件日志</td>
+                    <td><code>XADD</code> O(1)；消费成本与返回条数相关</td>
+                    <td>事件流、消费者组、轻量消息</td>
+                    <td>要管理 Pending Entries、消费者崩溃、积压和 trim</td>
+                  </tr>
+                  <tr>
+                    <td>Bitmap</td>
+                    <td>基于 String 的 bit 向量</td>
+                    <td><code>SETBIT</code> / <code>GETBIT</code> O(1)，<code>BITCOUNT</code> 与范围大小相关</td>
+                    <td>签到、活跃、权限位</td>
+                    <td>需要稳定整数偏移；超大稀疏 offset 也会扩大底层字符串</td>
+                  </tr>
+                  <tr>
+                    <td>HyperLogLog</td>
+                    <td>近似基数草图</td>
+                    <td><code>PFADD</code> / <code>PFCOUNT</code> 通常 O(1)</td>
+                    <td>UV、独立访客、近似去重计数</td>
+                    <td>只给近似基数，不能取回成员或判断单成员存在</td>
+                  </tr>
+                  <tr>
+                    <td>Geospatial</td>
+                    <td>关联经纬度的成员索引</td>
+                    <td><code>GEOADD</code> 通常 O(log N)；<code>GEOSEARCH</code> 与搜索范围有关</td>
+                    <td>附近门店、车辆、站点</td>
+                    <td>热点区域和大范围搜索可能产生集中压力</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h3>3. 用命令把类型讲具体</h3>
+
+            <h4>String：单值、原子计数与位图底座</h4>
+            <pre><code>SET page:42 "&lt;html&gt;...&lt;/html&gt;" EX 300
+INCR rate:user:42:20261127
+EXPIRE rate:user:42:20261127 60
+
+SETBIT signin:202611:user42 27 1
+BITCOUNT signin:202611:user42</code></pre>
+            <p>
+              String 不只存字符串，也能存二进制、整数计数器或 bit 向量。
+              <code>INCR</code> 是单命令原子操作，但它只解决这一次计数转换；
+              限流窗口、超限后的业务动作仍需整体设计。
+              Bitmap 适合整数 ID 范围稳定、只关心 0/1 状态的场景。
+            </p>
+
+            <h4>Hash：对象字段读写</h4>
+            <pre><code>HSET user:42 name "Lin" vip 1 points 0
+HINCRBY user:42 points 10
+HGET user:42 points
+HMGET user:42 name points</code></pre>
+            <p>
+              Hash 适合字段不多、需要局部更新或计数的对象。
+              如果每次都需要读取完整对象，String 存序列化值可能更省往返；
+              如果对象嵌套复杂，再看版本或发行版是否支持 RedisJSON。
+              <code>HGETALL</code> 会按 Hash 大小线性返回，不能对大对象无条件调用。
+            </p>
+
+            <h4>List：简单队列和栈</h4>
+            <pre><code>LPUSH jobs:email job:1 job:2
+BRPOP jobs:email 5
+LTRIM jobs:email 0 999</code></pre>
+            <p>
+              List 适合轻量 FIFO、LIFO 和固定窗口。生产者
+              <code>LPUSH</code>、消费者 <code>BRPOP</code> 可组成队列。
+              但元素一旦被 pop 就离开 List，进程处理失败时没有内建 ACK。
+              需要消费确认和重投时，应选 Stream 或专业消息系统。
+            </p>
+
+            <h4>Set：精确成员与集合关系</h4>
+            <pre><code>SADD post:7:tags db redis cache
+SISMEMBER post:7:tags redis
+SINTER user:1:follows user:2:follows</code></pre>
+            <p>
+              Set 不保存顺序，也不为成员附带 score。它的优势是唯一性和精确 membership。
+              交集、并集、差集需要遍历数据，复杂度可能随集合大小相乘或相加，
+              面试中应说明“大集合运算不能当作免费操作”。
+            </p>
+
+            <h4>Sorted Set：排行榜与有序范围</h4>
+            <pre><code>ZADD rank:game 120 user:1 95 user:2
+ZINCRBY rank:game 10 user:1
+ZREVRANGE rank:game 0 9 WITHSCORES
+ZRANK rank:game user:2</code></pre>
+            <p>
+              score 是浮点数，成员唯一。Redis 已按 score 排序，所以范围和排名不需要业务层全量排序。
+              相同 score 时按成员字典序，若业务要求“同分先到先得”，
+              可以把时间编码进 score，或维护辅助排序键，但必须评估精度与更新成本。
+            </p>
+
+            <h4>Stream：追加日志和消费者组</h4>
+            <pre><code>XADD events:order * order_id 42 type paid
+XGROUP CREATE events:order billing $ MKSTREAM
+XREADGROUP GROUP billing worker-1 COUNT 10 \
+  STREAMS events:order &gt;
+XACK events:order billing 1730000000000-0</code></pre>
+            <p>
+              Stream 的条目有单调 ID，支持范围读取、阻塞读取和消费者组。
+              <code>XREADGROUP</code> 读取后，未 <code>XACK</code> 的消息留在 Pending Entries List。
+              生产设计要处理消费者崩溃后的认领、重复消费、积压监控和裁剪；
+              它是轻量消息能力，不应直接等同于完整 Kafka 集群。
+            </p>
+
+            <h4>HyperLogLog：近似 UV</h4>
+            <pre><code>PFADD uv:20261127 user:1 user:2 user:3
+PFCOUNT uv:20261127
+PFMERGE uv:202611 uv:20261126 uv:20261127</code></pre>
+            <p>
+              Redis 官方说明 HyperLogLog 的标准误差约 0.81%，最多约 12 KB。
+              它适合 UV 或大规模近似去重计数；如果业务要展示“哪些用户访问过”，
+              应该使用 Set、Bitmap 或其他精确结构。
+            </p>
+
+            <h3>4. 类型选择的三组高频取舍</h3>
+            <div class="compare-grid">
+              <div>
+                <h3>List vs Stream</h3>
+                <p>
+                  List 是简单序列，适合 pop 即消费；Stream 是追加日志，
+                  适合需要回放、消费组、ACK、Pending 和多个独立消费组的场景。
+                </p>
+              </div>
+              <div>
+                <h3>Set vs HyperLogLog</h3>
+                <p>
+                  Set 能精确判断成员是否存在，但内存随唯一元素增长；
+                  HyperLogLog 用固定小内存估算基数，但无法取回成员。
+                </p>
+              </div>
+            </div>
+            <div class="callout note">
+              <p>
+                <strong>TTL 的主要粒度是 key。</strong>
+                经典模型下，一个 TTL 作用于整个 Hash、List、Set 或其他 value。
+                新版本已为部分类型加入字段或成员过期能力，面试时要先问 Redis 版本与发行版，
+                不能把新特性当作所有部署都支持。
+              </p>
+            </div>
+
+            <h3>5. 进阶类型与版本边界</h3>
+            <ul>
+              <li>
+                <strong>JSON：</strong>适合嵌套对象和路径级读写，
+                通常要求 RedisJSON 能力或相应发行版支持。
+              </li>
+              <li>
+                <strong>Time series：</strong>保存带时间戳的数值序列，
+                适合监控与传感器数据，通常作为 Redis Stack 或相应产品能力出现。
+              </li>
+              <li>
+                <strong>Vector set：</strong>用于向量相似度检索；是否可用要以部署版本和能力为准。
+              </li>
+              <li>
+                <strong>Probabilistic types：</strong>除 HyperLogLog 外，还有 Bloom、Cuckoo、
+                Count-min sketch、t-digest、Top-K 等，通常依赖模块或扩展。
+              </li>
+            </ul>
+            <p>
+              面试中先答经典核心类型，再补一句：“如果有 RedisJSON/TimeSeries/Vector Set
+              等扩展能力，可以进一步减少应用层序列化或引入专用查询结构。”
+              这样比把所有模块都默认为原生核心能力更严谨。
+            </p>
+
+            <h3>6. Key 设计与内存边界</h3>
+            <pre><code>product:42
+session:user:42
+rank:game:2026-11
+rate:user:42:20261127</code></pre>
+            <ul>
+              <li>命名包含业务域、实体和关键维度，避免“data1”“tmp”这类不可治理 key。</li>
+              <li>不要把大对象无界塞进一个 key；大 key 会放大网络、删除和迁移成本。</li>
+              <li>为 key 设 TTL，加入随机抖动，避免大规模同时间失效。</li>
+              <li>热点 key 需要本地缓存、副本打散或请求合并，单纯加节点不会拆分同一个 key。</li>
+              <li>Redis Cluster 多 key 操作受同一个哈希槽约束，需要时使用 hash tag，但不要制造超大单槽。</li>
+            </ul>
+
+            <h3>7. 原子性、Pipeline 与事务边界</h3>
+            <p>
+              单条 Redis 命令是原子的。<code>MULTI / EXEC</code> 可以让一组命令连续执行，
+              中间不插入其他客户端的命令，但它不是关系数据库那种会回滚执行期错误的完整事务。
+              对缓存重建、锁释放等需要“先比较再修改”的逻辑，常用 Lua 脚本或等价的原子命令。
+              cache-aside 官方文档也把 Lua 视为原子化击穿保护的手段。
+            </p>
+            <p>
+              Pipeline 把多条命令一次发送，减少 RTT，但它不等于事务；
+              Redis 仍会按顺序处理命令。Pipeline 太深会让服务器排队回复、占用内存，
+              应分批发送并读取结果。MULTI/EXEC、Lua 与 Pipeline 分别解决不同问题，
+              面试时不要混用“批量”“原子”“事务”三个词。
+            </p>
+            <div class="callout note">
+              <p>
+                <strong>原子不等于隔离业务。</strong>
+                Redis 保证一段脚本执行不被打断，不代表脚本内的数据库读取、外部 RPC
+                和业务补偿都自动一致。
+              </p>
+            </div>
+          </section>
+
+          <section aria-labelledby="consistency">
+            <h2 id="consistency">六、MySQL + Redis 缓存一致性</h2>
+
+            <h3>1. cache-aside 正常路径</h3>
+            <p>
+              Redis 官方将 cache-aside 描述为：读缓存，未命中再读主存储并回填；
+              更新主存储后使缓存失效，并用 TTL 给陈旧数据设置边界。
+              参见
+              <a
+                href="https://redis.io/docs/latest/develop/data-types/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <strong>Redis Data Types</strong>
+                <span>String 到 Stream、Bitmap 与扩展类型</span>
+              </a>
+              <a
+                href="https://redis.io/docs/latest/develop/data-types/compare-data-types/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <strong>Compare Data Types</strong>
+                <span>按文档、集合和序列选择数据结构</span>
+              </a>
+              <a
+                href="https://redis.io/docs/latest/develop/use-cases/cache-aside/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Redis cache-aside
+              </a>
+              。
+            </p>
+            <figure class="diagram-scroll">
+              <img
+                src="../assets/redis-cache-path.svg"
+                alt="cache-aside 正常读路径、写路径，以及读请求慢导致旧值写回缓存的竞态。"
+              />
+              <figcaption class="diagram-caption">
+                读路径和写路径各自很简单，组合起来才会出现旧值回填。
+              </figcaption>
+            </figure>
+
+            <h3>2. 为什么“写数据库后删缓存”仍不一致</h3>
+            <pre><code>R1: GET product:42              -- miss
+R1: SELECT price FROM product    -- 读到旧价 100
+W:  UPDATE product SET price=120 -- 提交
+W:  DEL product:42              -- 删除成功
+R1: SET product:42 = 100 EX 300 -- 旧值又被写回
+</code></pre>
+            <p>
+              这段竞态是 cache-aside 的经典窗口。问题不在“先写库还是先删缓存”这一句话能解决，
+              而在数据库提交、缓存删除和读回填之间存在并发交错。
+            </p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>方案</th>
+                    <th>解决什么</th>
+                    <th>不能解决什么</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>TTL + 随机抖动</td>
+                    <td>给陈旧值设上限，避免集中过期</td>
+                    <td>不能消除窗口内读到旧值</td>
+                  </tr>
+                  <tr>
+                    <td>写后删除 + 删除重试</td>
+                    <td>降低缓存长期保留旧值的概率</td>
+                    <td>删除失败、并发回填仍需处理</td>
+                  </tr>
+                  <tr>
+                    <td>延迟双删</td>
+                    <td>缩短部分旧值回填后的存活时间</td>
+                    <td>依赖延迟估计，不能证明强一致</td>
+                  </tr>
+                  <tr>
+                    <td>版本号 / 逻辑过期</td>
+                    <td>让旧版本可识别、异步刷新</td>
+                    <td>增加协议与重建复杂度</td>
+                  </tr>
+                  <tr>
+                    <td>CDC / binlog 失效</td>
+                    <td>以数据库变更事件驱动缓存失效</td>
+                    <td>事件可能延迟、重复、乱序，需要幂等</td>
+                  </tr>
+                  <tr>
+                    <td>强一致读绕过缓存</td>
+                    <td>读主库或加读屏障获得最新值</td>
+                    <td>牺牲缓存收益与读可用性</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              高分答案先讲业务可接受的陈旧上限，再选机制。比如商品详情允许 5 秒旧值，
+              可以用 TTL + 删除重试 + CDC；支付余额要求最新值，就不应把 Redis 当唯一读取层。
+            </p>
+
+            <h3>3. 读自己的写</h3>
+            <p>
+              用户更新资料后立刻刷新页面，可能仍然读到旧缓存。常见方案是在会话里记录版本，
+              短时间把该用户的读请求路由到主库；或者更新成功后主动重建该 key；
+              也可以让客户端拿到新版本，并在缓存读取时比较版本。
+              这类问题叫 read-your-writes，不等同于全局强一致。
+            </p>
+          </section>
+
+          <section aria-labelledby="failure">
+            <h2 id="failure">七、缓存穿透、击穿、雪崩与热 key</h2>
+            <figure class="diagram-scroll">
+              <img
+                src="../assets/redis-failure-map.svg"
+                alt="Redis 穿透、击穿、雪崩和一致性问题的触发机制与处理组合。"
+              />
+              <figcaption class="diagram-caption">
+                四类题共同目标都是保护下游并发，不要只背名词对应一个方案。
+              </figcaption>
+            </figure>
+
+            <h3>1. 穿透</h3>
+            <p>
+              查询不存在的数据，缓存永远 miss，请求持续回源。
+              常见组合是参数校验、短 TTL 负缓存、布隆过滤器、接口限流。
+              负缓存必须带过期，否则数据后来被创建时仍会被旧结论挡住。
+            </p>
+
+            <h3>2. 击穿</h3>
+            <p>
+              单个热点 key 失效后，大量并发同时重建。
+              常用请求合并、单飞、互斥重建、逻辑过期、本地缓存。
+              这里的关键指标是同一时刻的回源并发，而不是平均 QPS。
+            </p>
+
+            <h3>3. 雪崩</h3>
+            <p>
+              大量 key 同时失效，或 Redis 整体不可用，造成回源洪峰。
+              处理不只包括 TTL 抖动，还包括多级缓存、限流、熔断、静态降级、预热和容量演练。
+              Redis 的高可用只能减少单点故障，不能替代回源保护。
+            </p>
+
+            <h3>4. 热 key</h3>
+            <p>
+              单一 key 的请求量远超其他 key。增加 Redis 节点不自动拆分同一个 key。
+              可以本地缓存、key 副本打散、读多级缓存、热点探测和独立资源池。
+              打散副本后，更新和一致性会变复杂，需要版本或广播失效。
+            </p>
+
+            <h3>5. 过期与淘汰</h3>
+            <p>
+              TTL 过期和内存淘汰不是同一件事。即使 key 没有过期，当内存超过
+              <code>maxmemory</code> 时也可能按淘汰策略被移除。
+              <code>allkeys-lru</code> 淘汰所有 key 中较久未使用的，
+              <code>volatile-lru</code> 只淘汰设置了过期时间的 key；
+              后者的候选集合不足时可能表现接近 <code>noeviction</code>。
+              参见
+              <a
+                href="https://redis.io/docs/latest/develop/reference/eviction/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Key eviction
+              </a>
+              。
+            </p>
+            <pre><code>CONFIG GET maxmemory
+CONFIG GET maxmemory-policy
+INFO stats
+-- 关注 keyspace_hits / keyspace_misses、evicted_keys、expired_keys</code></pre>
+          </section>
+
+          <section aria-labelledby="cluster">
+            <h2 id="cluster">八、持久化、集群与分布式锁</h2>
+
+            <h3>1. RDB 与 AOF</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>方式</th>
+                    <th>机制</th>
+                    <th>优势</th>
+                    <th>风险</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>RDB</td>
+                    <td>时间点快照</td>
+                    <td>文件紧凑、备份和重启友好</td>
+                    <td>故障可能丢失最近若干分钟</td>
+                  </tr>
+                  <tr>
+                    <td>AOF</td>
+                    <td>记录写命令，可重放</td>
+                    <td>持久性策略更细</td>
+                    <td>文件更大，重写和 fsync 有成本</td>
+                  </tr>
+                  <tr>
+                    <td>RDB + AOF</td>
+                    <td>组合使用</td>
+                    <td>备份、恢复与持久性兼顾</td>
+                    <td>仍不是关系数据库事务级强一致</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              AOF 默认常见策略下仍可能丢失约一秒写入；完整持久性需要更频繁
+              <code>fsync</code>，性能成本更高。参见
+              <a
+                href="https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Redis Persistence
+              </a>
+              。
+            </p>
+
+            <h3>2. Redis Cluster</h3>
+            <p>
+              Redis Cluster 把 key 空间划分为 16384 个哈希槽，槽分配给主节点；
+              key 通过 CRC16 映射到槽。集群使用异步复制，主节点回复客户端后，
+              写入可能还没传播到副本。主节点故障时，副本可能被提升，因此故障窗口内可能丢写。
+              参见
+              <a
+                href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Cluster specification
+              </a>
+              。
+            </p>
+            <p>
+              多 key 命令、事务和 Lua 脚本受槽限制。需要一起操作的 key 可使用 hash tag，
+              把相关 key 路由到同一槽，但这会形成容量与热点边界，不能为了省事把所有 key
+              都塞进同一个 tag。
+            </p>
+
+            <h3>3. Redis 分布式锁</h3>
+            <p>单实例最小实现：</p>
+            <pre><code>SET lock:order:42 unique-token NX PX 30000
+
+-- 解锁必须校验 token，避免删掉后来别人拿到的锁
+-- Redis 8.4 可用 DELEX，旧版本可用等价的 Lua 比较后删除</code></pre>
+            <ul>
+              <li><code>NX</code> 保证只有 key 不存在时才获取锁。</li>
+              <li><code>PX</code> 给锁设置自动过期，避免持有者崩溃后永久死锁。</li>
+              <li>唯一 token 标识本次持有者，普通 <code>DEL</code> 不安全。</li>
+              <li>业务执行时间必须小于有效时间，或者安全续租，但不能假设进程活着锁就还属于它。</li>
+            </ul>
+            <p>
+              Redis 官方特别指出：主从异步复制下，主节点崩溃前没传到副本的锁写可能丢失，
+              新主节点会让另一个客户端拿到同一把锁，破坏互斥。
+              Redlock 通过多个独立主节点多数派提高安全性，但仍无法替代业务层幂等与
+              fencing token。参见
+              <a
+                href="https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Distributed locks
+              </a>
+              。
+            </p>
+            <div class="callout warn">
+              <p>
+                <strong>锁只限制“谁可以开始”。</strong>
+                当持有者暂停、GC 或网络分区导致锁过期，它仍可能继续写。
+                下游使用单调递增 fencing token 拒绝旧持有者的写，才是更强边界。
+              </p>
+            </div>
+          </section>
+
+          <section aria-labelledby="combined">
+            <h2 id="combined">九、综合例子：商品详情与价格更新</h2>
+            <pre><code>CREATE TABLE product (
+  id BIGINT PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  price DECIMAL(10,2) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  KEY idx_updated_at (updated_at)
+);</code></pre>
+
+            <h3>读路径</h3>
+            <ol>
+              <li>请求 <code>product:42</code>，先查 Redis。</li>
+              <li>命中且未超业务允许的陈旧上限，直接返回。</li>
+              <li>未命中则用主键查询 MySQL，缓存 JSON 并设置 TTL 抖动。</li>
+              <li>MySQL 不存在时写短 TTL 负缓存，防止穿透。</li>
+              <li>热点 key 重建时做单飞或互斥，避免同一 key 回源风暴。</li>
+            </ol>
+
+            <h3>写路径</h3>
+            <ol>
+              <li>MySQL 事务更新价格并提交。</li>
+              <li>提交成功后删除 <code>product:42</code>。</li>
+              <li>删除失败通过可靠消息、重试队列或 CDC 继续失效。</li>
+              <li>如果业务要求读自己的写，短时间内该商品或该用户走主库版本读取。</li>
+              <li>Redis 不可用时先限流回源，再按商品详情允许的降级策略返回旧内容或错误页。</li>
+            </ol>
+
+            <h3>如果把商品服务放进短链接或秒杀场景</h3>
+            <ul>
+              <li>短链接读路径可接受短暂旧值，重点是极小 p99 和高命中率。</li>
+              <li>秒杀库存不是“缓存一份然后随便删”，需要原子扣减、幂等请求、预扣与对账边界。</li>
+              <li>任何 Redis 原子操作都只解决单次内存状态转换，不自动解决跨系统事务。</li>
+            </ul>
+          </section>
+
+          <section aria-labelledby="pitfalls">
+            <h2 id="pitfalls">十、高频误区清单</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>容易说错的话</th>
+                    <th>更准确的表达</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>“联合索引中后面的列完全没用”</td>
+                    <td>它不能形成连续查找范围，但可能用于覆盖、过滤或其他访问路径</td>
+                  </tr>
+                  <tr>
+                    <td>“EXPLAIN 的 type=index 比 ALL 快很多”</td>
+                    <td>都需要看扫描量与覆盖情况，等级不是脱离数据的性能结论</td>
+                  </tr>
+                  <tr>
+                    <td>“RR 下所有读取都用同一个快照”</td>
+                    <td>普通一致性读通常复用快照；锁定读和 DML 读取当前版本</td>
+                  </tr>
+                  <tr>
+                    <td>“间隙锁互相冲突，所以范围锁一定死锁”</td>
+                    <td>间隙锁本身可以共存，冲突主要发生在插入意图与相应间隙</td>
+                  </tr>
+                  <tr>
+                    <td>“UPDATE 没走索引只是慢一点”</td>
+                    <td>可能扫描并锁定大量记录或区间，放大锁等待与死锁概率</td>
+                  </tr>
+                  <tr>
+                    <td>“先删缓存再写数据库最一致”</td>
+                    <td>并发读仍可能回填旧值；需要 TTL、版本或事件失效等组合</td>
+                  </tr>
+                  <tr>
+                    <td>“延迟双删能保证强一致”</td>
+                    <td>它只能缩短常见竞态窗口，不能证明所有故障时序下都一致</td>
+                  </tr>
+                  <tr>
+                    <td>“Redis 有 AOF 就不会丢数据”</td>
+                    <td>取决于 fsync 策略；默认秒级策略仍可能丢失一段写入</td>
+                  </tr>
+                  <tr>
+                    <td>“用了 Redis 锁就能保证互斥到底”</td>
+                    <td>还受锁过期、异步复制、进程暂停和时钟问题影响，需要 fencing</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section aria-labelledby="sources">
+            <h2 id="sources">官方资料索引</h2>
+            <div class="link-grid">
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <strong>InnoDB Indexes</strong>
+                <span>聚簇索引、二级索引与主键关系</span>
+              </a>
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/innodb-consistent-read.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <strong>Consistent Reads</strong>
+                <span>RR 与 RC 的快照可见性</span>
+              </a>
+              <a
+                href="https://dev.mysql.com/doc/refman/8.4/en/innodb-locking.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <strong>InnoDB Locking</strong>
+                <span>记录锁、间隙锁与 Next-Key Lock</span>
+              </a>
+              <a
+                href="https://redis.io/docs/latest/develop/use-cases/cache-aside/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <strong>Redis cache-aside</strong>
+                <span>读回源、写后失效与 TTL</span>
+              </a>
+              <a
+                href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <strong>Redis Cluster</strong>
+                <span>哈希槽、重分片与异步复制</span>
+              </a>
+              <a
+                href="https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <strong>Redis Locks</strong>
+                <span>单实例锁、Redlock 与 fencing</span>
+              </a>
+            </div>
+          </section>
+
+          <p class="teacher-note">
+            这份手册不是背诵稿。遇到任何一段无法用自己的话复述，回到对应短课或直接问教学代理。
+            面试前重点练习回答卡，而不是重新从头阅读。
+          </p>
+        </article>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>Reference · MySQL + Redis Interview Guide</span>
+        <a href="interview-answer-cards.html">打开面试回答卡</a>
+      </div>
+    </footer>
+  </body>
+</html>
