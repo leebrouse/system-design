@@ -251,6 +251,41 @@ func TestLogoutInvalidatesSessionAndUntrustedOriginIsRejected(t *testing.T) {
 	assertStatus(t, originResponse, http.StatusForbidden)
 }
 
+func TestMutationAllowsMatchingRequestOrigin(t *testing.T) {
+	db, redisClient := openTestDependencies(t)
+	cfg := config.TestConfig()
+	router := httpapi.NewRouter(httpapi.Dependencies{
+		Config:    cfg,
+		DB:        db,
+		Redis:     redisClient,
+		Publisher: events.NewNoopPublisher(),
+	})
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	payload, err := json.Marshal(map[string]any{
+		"email":        "invalid",
+		"display_name": "",
+		"password":     "short",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/auth/register", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Host = "127.0.0.1:3000"
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Origin", "http://127.0.0.1:3000")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	assertStatus(t, response, http.StatusUnprocessableEntity)
+}
+
 func TestLinkUpdateInvalidatesCacheAndRedirectSurvivesRedisOutage(t *testing.T) {
 	db, redisClient := openTestDependencies(t)
 	cfg := config.TestConfig()

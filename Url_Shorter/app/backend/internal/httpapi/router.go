@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -348,7 +350,7 @@ func (h *Handler) originGuard(c *gin.Context) {
 	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
 		origin := c.GetHeader("Origin")
-		if !originAllowed(origin, h.cfg.AllowedOrigins) {
+		if !originAllowed(c, origin, h.cfg.AllowedOrigins) {
 			writeError(c, http.StatusForbidden, "origin_forbidden", "请求来源不受信任")
 			c.Abort()
 			return
@@ -544,7 +546,7 @@ func writeError(c *gin.Context, status int, code, message string) {
 	})
 }
 
-func originAllowed(origin string, allowed []string) bool {
+func originAllowed(c *gin.Context, origin string, allowed []string) bool {
 	if origin == "" {
 		return false
 	}
@@ -553,5 +555,51 @@ func originAllowed(origin string, allowed []string) bool {
 			return true
 		}
 	}
-	return false
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+
+	requestScheme := firstHeaderValue(c.GetHeader("X-Forwarded-Proto"))
+	if requestScheme == "" {
+		if c.Request.TLS != nil {
+			requestScheme = "https"
+		} else {
+			requestScheme = "http"
+		}
+	}
+	requestHost := firstHeaderValue(c.GetHeader("X-Forwarded-Host"))
+	if requestHost == "" {
+		requestHost = c.Request.Host
+	}
+	if !strings.EqualFold(scheme, requestScheme) {
+		return false
+	}
+	return canonicalAuthority(parsed.Host, scheme) == canonicalAuthority(requestHost, requestScheme)
+}
+
+func canonicalAuthority(authority, scheme string) string {
+	authority = strings.ToLower(strings.TrimSpace(authority))
+	parsed, err := url.Parse("//" + authority)
+	if err != nil || parsed.Hostname() == "" {
+		return ""
+	}
+	port := parsed.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(strings.TrimSuffix(parsed.Hostname(), "."), port)
+}
+
+func firstHeaderValue(value string) string {
+	first, _, _ := strings.Cut(value, ",")
+	return strings.ToLower(strings.TrimSpace(first))
 }

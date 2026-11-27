@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 
 test("registered user creates, resolves, and observes a short link", async ({ page, browser }) => {
+  const baseURL = String(test.info().project.use.baseURL ?? "http://127.0.0.1:3000");
+  const mutationHeaders = { Origin: new URL(baseURL).origin };
   const suffix = Date.now().toString(36).slice(-7);
   const email = `e2e-${suffix}@example.com`;
   const alias = `e2e${suffix}`;
-  const mutationHeaders = { Origin: "http://localhost:3000" };
 
-  const guestContext = await browser.newContext({ baseURL: "http://localhost:3000" });
+  const guestContext = await browser.newContext({ baseURL });
   const guestPage = await guestContext.newPage();
   await guestPage.goto("/");
   await expect(guestPage).toHaveURL(/\/login$/);
@@ -53,7 +54,7 @@ test("registered user creates, resolves, and observes a short link", async ({ pa
   });
   expect(enable.status()).toBe(200);
 
-  const otherContext = await browser.newContext({ baseURL: "http://localhost:3000" });
+  const otherContext = await browser.newContext({ baseURL });
   const otherEmail = `other-${suffix}@example.com`;
   expect(
     (
