@@ -20,6 +20,7 @@ type CachedLink struct {
 	OwnerID   uint       `json:"owner_id"`
 	IsActive  bool       `json:"is_active"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Version   uint64     `json:"version"`
 }
 
 type LinkCache struct {
@@ -60,6 +61,7 @@ func (c *LinkCache) Set(ctx context.Context, link *domain.Link) error {
 		OwnerID:   link.OwnerID,
 		IsActive:  link.IsActive,
 		ExpiresAt: link.ExpiresAt,
+		Version:   link.Version,
 	})
 	if err != nil {
 		return err
@@ -89,8 +91,8 @@ func (c *LinkCache) IsMissing(ctx context.Context, code string) bool {
 	return err == nil && exists == 1
 }
 
-func (c *LinkCache) Invalidate(ctx context.Context, code string) {
-	_ = c.redis.Del(ctx, linkKey(code), missingKey(code)).Err()
+func (c *LinkCache) Invalidate(ctx context.Context, code string) error {
+	return c.redis.Del(ctx, linkKey(code), missingKey(code)).Err()
 }
 
 func linkKey(code string) string {

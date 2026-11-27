@@ -24,7 +24,15 @@ var (
 	ErrInvalidCredentials   = errors.New("invalid email or password")
 	ErrUnauthenticated      = errors.New("authentication required")
 	ErrRegistrationDisabled = errors.New("registration is disabled")
+	dummyPasswordHash       string
 )
+
+func init() {
+	hash, err := security.HashPassword("shortlink-dummy-password")
+	if err == nil {
+		dummyPasswordHash = hash
+	}
+}
 
 type ValidationError struct {
 	Field   string
@@ -99,7 +107,14 @@ func (s *Service) Login(ctx context.Context, emailInput, password string) (*doma
 	}
 	var user domain.User
 	err = s.db.WithContext(ctx).Where("email = ?", email).First(&user).Error
-	if err != nil || !security.VerifyPassword(user.PasswordHash, password) {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		security.VerifyPassword(dummyPasswordHash, password)
+		return nil, "", ErrInvalidCredentials
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("find login user: %w", err)
+	}
+	if !security.VerifyPassword(user.PasswordHash, password) {
 		return nil, "", ErrInvalidCredentials
 	}
 

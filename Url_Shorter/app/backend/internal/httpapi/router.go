@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -32,6 +33,8 @@ type Dependencies struct {
 
 type Handler struct {
 	cfg       config.Config
+	db        *gorm.DB
+	redis     *redis.Client
 	auth      *auth.Service
 	links     *links.Service
 	publisher events.Publisher
@@ -52,6 +55,8 @@ func NewRouter(deps Dependencies) *gin.Engine {
 
 	handler := &Handler{
 		cfg:       deps.Config,
+		db:        deps.DB,
+		redis:     deps.Redis,
 		auth:      auth.NewService(deps.DB, deps.Redis, deps.Config.SessionTTL, deps.Config.RegistrationEnabled),
 		publisher: deps.Publisher,
 		limiter:   ratelimit.NewLimiter(deps.Redis),
@@ -67,6 +72,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	api := router.Group("/api/v1")
 	{
 		api.GET("/healthz", handler.health)
+		api.GET("/readyz", handler.readiness)
 		api.POST("/auth/register", handler.register)
 		api.POST("/auth/login", handler.login)
 		api.POST("/auth/logout", handler.logout)
@@ -80,6 +86,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 		api.GET("/links/:code/stats", handler.authenticate(), handler.linkStats)
 	}
 	router.GET("/healthz", handler.health)
+	router.GET("/readyz", handler.readiness)
 	router.NoRoute(handler.notFound)
 	return router
 }
@@ -95,6 +102,24 @@ func Migrate(db *gorm.DB) error {
 
 func (h *Handler) health(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+func (h *Handler) readiness(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+	defer cancel()
+	sqlDB, err := h.db.DB()
+	if err != nil || sqlDB.PingContext(ctx) != nil {
+		writeError(c, http.StatusServiceUnavailable, "not_ready", "数据库尚未就绪")
+		return
+	}
+	redisStatus := "ready"
+	if err := h.redis.Ping(ctx).Err(); err != nil {
+		redisStatus = "degraded"
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"status": "ready",
+		"redis":  redisStatus,
+	})
 }
 
 func (h *Handler) register(c *gin.Context) {
@@ -520,7 +545,7 @@ func writeError(c *gin.Context, status int, code, message string) {
 
 func originAllowed(origin string, allowed []string) bool {
 	if origin == "" {
-		return true
+		return false
 	}
 	for _, candidate := range allowed {
 		if strings.EqualFold(strings.TrimRight(candidate, "/"), strings.TrimRight(origin, "/")) {

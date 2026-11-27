@@ -1,9 +1,16 @@
 import { expect, test } from "@playwright/test";
 
-test("registered user creates, resolves, and observes a short link", async ({ page }) => {
+test("registered user creates, resolves, and observes a short link", async ({ page, browser }) => {
   const suffix = Date.now().toString(36).slice(-7);
   const email = `e2e-${suffix}@example.com`;
   const alias = `e2e${suffix}`;
+  const mutationHeaders = { Origin: "http://localhost:3000" };
+
+  const guestContext = await browser.newContext({ baseURL: "http://localhost:3000" });
+  const guestPage = await guestContext.newPage();
+  await guestPage.goto("/");
+  await expect(guestPage).toHaveURL(/\/login$/);
+  await guestContext.close();
 
   await page.goto("/login");
   await page.getByRole("tab", { name: "注册" }).click();
@@ -25,6 +32,51 @@ test("registered user creates, resolves, and observes a short link", async ({ pa
 
   await expect(page.getByText("短链已创建")).toBeVisible();
   await expect(page.getByText(`/${alias}`, { exact: true })).toBeVisible();
+
+  const unknown = await page.request.get(`http://localhost:8080/missing-${suffix}`, {
+    maxRedirects: 0,
+  });
+  expect(unknown.status()).toBe(404);
+
+  const disable = await page.request.patch(`/api/v1/links/${alias}`, {
+    data: { is_active: false },
+    headers: mutationHeaders,
+  });
+  expect(disable.status()).toBe(200);
+  const disabledRedirect = await page.request.get(`http://localhost:8080/${alias}`, {
+    maxRedirects: 0,
+  });
+  expect(disabledRedirect.status()).toBe(410);
+  const enable = await page.request.patch(`/api/v1/links/${alias}`, {
+    data: { is_active: true },
+    headers: mutationHeaders,
+  });
+  expect(enable.status()).toBe(200);
+
+  const otherContext = await browser.newContext({ baseURL: "http://localhost:3000" });
+  const otherEmail = `other-${suffix}@example.com`;
+  expect(
+    (
+      await otherContext.request.post("/api/v1/auth/register", {
+        data: {
+          email: otherEmail,
+          display_name: "Other Owner",
+          password: "correct horse battery staple",
+        },
+        headers: mutationHeaders,
+      })
+    ).status(),
+  ).toBe(201);
+  expect(
+    (
+      await otherContext.request.post("/api/v1/auth/login", {
+        data: { email: otherEmail, password: "correct horse battery staple" },
+        headers: mutationHeaders,
+      })
+    ).status(),
+  ).toBe(200);
+  expect((await otherContext.request.get(`/api/v1/links/${alias}`)).status()).toBe(404);
+  await otherContext.close();
 
   const redirect = await page.request.get(`http://localhost:8080/${alias}`, {
     maxRedirects: 0,
@@ -60,6 +112,8 @@ test("registered user creates, resolves, and observes a short link", async ({ pa
   );
   expect(hasHorizontalOverflow).toBe(false);
 
-  const cleanup = await page.request.delete(`/api/v1/links/${alias}`);
+  const cleanup = await page.request.delete(`/api/v1/links/${alias}`, {
+    headers: mutationHeaders,
+  });
   expect(cleanup.status()).toBe(204);
 });

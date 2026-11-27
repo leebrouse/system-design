@@ -77,6 +77,7 @@ services:
         --partitions 3 --replication-factor 1
 
   api:
+    restart: unless-stopped
     build:
       context: ./backend
     environment:
@@ -108,12 +109,13 @@ services:
       kafka-init:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/readyz >/dev/null 2>&1"]
       interval: 5s
       timeout: 3s
       retries: 20
 
   worker:
+    restart: unless-stopped
     build:
       context: ./backend
     command: ["/app/worker"]
@@ -130,7 +132,7 @@ services:
       kafka-init:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8090/healthz >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8090/readyz >/dev/null 2>&1"]
       interval: 5s
       timeout: 3s
       retries: 20

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -124,11 +125,13 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*domain.Link, 
 			}
 			return nil, fmt.Errorf("create custom link: %w", err)
 		}
-		s.cache.Invalidate(ctx, link.Code)
+		if err := s.cache.Invalidate(ctx, link.Code); err != nil {
+			return nil, fmt.Errorf("invalidate new custom link cache: %w", err)
+		}
 		return link, nil
 	}
 
-	for range maxCodeRetries {
+	for attempt := 1; attempt <= maxCodeRetries; attempt++ {
 		code, err := GenerateCode()
 		if err != nil {
 			return nil, fmt.Errorf("generate code: %w", err)
@@ -142,12 +145,17 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*domain.Link, 
 			LastModifiedBy: input.OwnerID,
 		}
 		if err := s.db.WithContext(ctx).Create(link).Error; err == nil {
-			s.cache.Invalidate(ctx, link.Code)
+			if err := s.cache.Invalidate(ctx, link.Code); err != nil {
+				return nil, fmt.Errorf("invalidate new link cache: %w", err)
+			}
 			return link, nil
 		} else if !errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, fmt.Errorf("create link: %w", err)
+		} else {
+			slog.Warn("short code collision", "attempt", attempt, "code", code)
 		}
 	}
+	slog.Error("short code allocation exhausted", "attempts", maxCodeRetries)
 	return nil, ErrCodeExhausted
 }
 
@@ -174,7 +182,7 @@ func (s *Service) List(ctx context.Context, input ListInput) (Page, error) {
 	case "active":
 		query = query.Where("is_active = ? AND (expires_at IS NULL OR expires_at > ?)", true, now)
 	case "disabled":
-		query = query.Where("is_active = ?", false)
+		query = query.Where("is_active = ? AND (expires_at IS NULL OR expires_at > ?)", false, now)
 	case "expired":
 		query = query.Where("expires_at IS NOT NULL AND expires_at <= ?", now)
 	}
@@ -257,10 +265,13 @@ func (s *Service) Update(ctx context.Context, ownerID uint, code string, input U
 	case input.ExpiresAt != nil:
 		updates["expires_at"] = *input.ExpiresAt
 	}
+	updates["version"] = gorm.Expr("version + 1")
 	if err := s.db.WithContext(ctx).Model(&link).Updates(updates).Error; err != nil {
 		return LinkView{}, fmt.Errorf("update link: %w", err)
 	}
-	s.cache.Invalidate(ctx, code)
+	if err := s.cache.Invalidate(ctx, code); err != nil {
+		return LinkView{}, fmt.Errorf("invalidate updated link cache: %w", err)
+	}
 	return s.Get(ctx, ownerID, code)
 }
 
@@ -272,7 +283,9 @@ func (s *Service) Delete(ctx context.Context, ownerID uint, code string) error {
 	if result.RowsAffected == 0 {
 		return ErrNotFound
 	}
-	s.cache.Invalidate(ctx, code)
+	if err := s.cache.Invalidate(ctx, code); err != nil {
+		return fmt.Errorf("invalidate deleted link cache: %w", err)
+	}
 	return nil
 }
 
@@ -443,6 +456,7 @@ func cachedFromLink(link *domain.Link) cache.CachedLink {
 		OwnerID:   link.OwnerID,
 		IsActive:  link.IsActive,
 		ExpiresAt: link.ExpiresAt,
+		Version:   link.Version,
 	}
 }
 
@@ -460,6 +474,7 @@ func resolvedFromCache(link *cache.CachedLink) (*domain.Link, error) {
 		OwnerID:   link.OwnerID,
 		IsActive:  link.IsActive,
 		ExpiresAt: link.ExpiresAt,
+		Version:   link.Version,
 	}, nil
 }
 

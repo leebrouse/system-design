@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/postgres"
@@ -250,6 +251,99 @@ func TestLogoutInvalidatesSessionAndUntrustedOriginIsRejected(t *testing.T) {
 	assertStatus(t, originResponse, http.StatusForbidden)
 }
 
+func TestLinkUpdateInvalidatesCacheAndRedirectSurvivesRedisOutage(t *testing.T) {
+	db, redisClient := openTestDependencies(t)
+	cfg := config.TestConfig()
+	router := httpapi.NewRouter(httpapi.Dependencies{
+		Config:    cfg,
+		DB:        db,
+		Redis:     redisClient,
+		Publisher: events.NewNoopPublisher(),
+	})
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	cookie := registerAndLogin(t, server.URL)
+	createResponse := postJSON(t, server.URL+"/api/v1/links", map[string]any{
+		"long_url":     "https://example.com/before",
+		"custom_alias": "cache-test",
+	}, cookie)
+	assertStatus(t, createResponse, http.StatusCreated)
+	createResponse.Body.Close()
+
+	client := noRedirectClient()
+	firstRedirect, err := client.Get(server.URL + "/cache-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstRedirect.Body.Close()
+	if got := firstRedirect.Header.Get("Location"); got != "https://example.com/before" {
+		t.Fatalf("initial Location = %q", got)
+	}
+
+	updateResponse := sendJSON(t, http.MethodPatch, server.URL+"/api/v1/links/cache-test", map[string]any{
+		"long_url": "https://example.com/after",
+	}, cookie, "")
+	assertStatus(t, updateResponse, http.StatusOK)
+	updateResponse.Body.Close()
+
+	secondRedirect, err := client.Get(server.URL + "/cache-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondRedirect.Body.Close()
+	if got := secondRedirect.Header.Get("Location"); got != "https://example.com/after" {
+		t.Fatalf("updated Location = %q, stale cache was not invalidated", got)
+	}
+
+	unavailableRedis := redis.NewClient(&redis.Options{
+		Addr:         "127.0.0.1:1",
+		MaxRetries:   0,
+		DialTimeout:  100 * time.Millisecond,
+		ReadTimeout:  100 * time.Millisecond,
+		WriteTimeout: 100 * time.Millisecond,
+	})
+	t.Cleanup(func() {
+		_ = unavailableRedis.Close()
+	})
+	fallbackRouter := httpapi.NewRouter(httpapi.Dependencies{
+		Config:    cfg,
+		DB:        db,
+		Redis:     unavailableRedis,
+		Publisher: events.NewNoopPublisher(),
+	})
+	fallbackServer := httptest.NewServer(fallbackRouter)
+	t.Cleanup(fallbackServer.Close)
+
+	fallbackRedirect, err := client.Get(fallbackServer.URL + "/cache-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fallbackRedirect.Body.Close()
+	if fallbackRedirect.StatusCode != http.StatusFound {
+		t.Fatalf("redirect status with unavailable Redis = %d, want 302", fallbackRedirect.StatusCode)
+	}
+	if got := fallbackRedirect.Header.Get("Location"); got != "https://example.com/after" {
+		t.Fatalf("fallback Location = %q", got)
+	}
+
+	readyResponse, err := http.Get(fallbackServer.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readyResponse.Body.Close()
+	assertStatus(t, readyResponse, http.StatusOK)
+	var readiness struct {
+		Redis string `json:"redis"`
+	}
+	if err := json.NewDecoder(readyResponse.Body).Decode(&readiness); err != nil {
+		t.Fatal(err)
+	}
+	if readiness.Redis != "degraded" {
+		t.Fatalf("readiness redis = %q, want degraded", readiness.Redis)
+	}
+}
+
 func registerAndLogin(t *testing.T, baseURL string) *http.Cookie {
 	t.Helper()
 	return registerUserAndLogin(t, baseURL, "owner@example.com", "Link Owner")
@@ -324,9 +418,10 @@ func sendJSON(t *testing.T, method, url string, body, cookie any, origin string)
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	if origin != "" {
-		request.Header.Set("Origin", origin)
+	if origin == "" {
+		origin = "http://localhost:3000"
 	}
+	request.Header.Set("Origin", origin)
 	if typedCookie, ok := cookie.(*http.Cookie); ok {
 		request.AddCookie(typedCookie)
 	}

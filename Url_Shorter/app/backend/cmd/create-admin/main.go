@@ -54,14 +54,8 @@ func main() {
 	err = db.WithContext(context.Background()).Where("email = ?", normalizedEmail).First(&user).Error
 	switch {
 	case err == nil:
-		if err := db.Model(&user).Updates(map[string]any{
-			"display_name":  strings.TrimSpace(*displayName),
-			"password_hash": hash,
-			"role":          domain.RoleAdmin,
-		}).Error; err != nil {
-			logger.Error("update admin", "error", err)
-			os.Exit(1)
-		}
+		logger.Error("admin already exists; use a new email", "email", normalizedEmail)
+		os.Exit(1)
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		user = domain.User{
 			Email:        normalizedEmail,

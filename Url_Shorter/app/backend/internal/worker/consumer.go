@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -19,6 +20,7 @@ type Consumer struct {
 	dlq       *kafka.Writer
 	processor *analytics.Processor
 	logger    *slog.Logger
+	brokers   []string
 	ready     atomic.Bool
 }
 
@@ -41,6 +43,7 @@ func NewConsumer(brokers []string, topic, dlqTopic, groupID string, processor *a
 		},
 		processor: processor,
 		logger:    logger,
+		brokers:   brokers,
 	}
 }
 
@@ -49,6 +52,9 @@ func (c *Consumer) Ready() bool {
 }
 
 func (c *Consumer) Run(ctx context.Context) error {
+	if err := c.waitForKafka(ctx); err != nil {
+		return err
+	}
 	c.ready.Store(true)
 	defer c.ready.Store(false)
 	for {
@@ -60,7 +66,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 			return fmt.Errorf("fetch kafka message: %w", err)
 		}
 		if err := c.handleMessage(ctx, message); err != nil {
-			c.logger.Error("handle kafka message", "error", err, "partition", message.Partition, "offset", message.Offset)
+			return fmt.Errorf("handle kafka message partition=%d offset=%d: %w", message.Partition, message.Offset, err)
 		}
 		if err := c.reader.CommitMessages(ctx, message); err != nil {
 			if ctx.Err() != nil {
@@ -83,11 +89,10 @@ func (c *Consumer) Close() error {
 func (c *Consumer) handleMessage(ctx context.Context, message kafka.Message) error {
 	var event events.ClickEvent
 	if err := json.Unmarshal(message.Value, &event); err != nil {
-		c.sendToDLQ(ctx, message, err)
-		return nil
+		return c.sendToDLQ(ctx, message, err)
 	}
 	if err := c.processWithRetry(ctx, event); err != nil {
-		c.sendToDLQ(ctx, message, err)
+		return c.sendToDLQ(ctx, message, err)
 	}
 	return nil
 }
@@ -111,7 +116,7 @@ func (c *Consumer) processWithRetry(ctx context.Context, event events.ClickEvent
 	return fmt.Errorf("process click event after retries: %w", lastErr)
 }
 
-func (c *Consumer) sendToDLQ(ctx context.Context, message kafka.Message, cause error) {
+func (c *Consumer) sendToDLQ(ctx context.Context, message kafka.Message, cause error) error {
 	writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	err := c.dlq.WriteMessages(writeCtx, kafka.Message{
@@ -122,6 +127,21 @@ func (c *Consumer) sendToDLQ(ctx context.Context, message kafka.Message, cause e
 		},
 	})
 	if err != nil {
-		c.logger.Error("send message to dead-letter topic", "error", err)
+		return fmt.Errorf("send message to dead-letter topic: %w", err)
 	}
+	return nil
+}
+
+func (c *Consumer) waitForKafka(ctx context.Context) error {
+	lastErr := errors.New("no kafka brokers configured")
+	for _, broker := range c.brokers {
+		conn, err := kafka.DialContext(ctx, "tcp", broker)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		_ = conn.Close()
+		return nil
+	}
+	return fmt.Errorf("kafka is not reachable: %w", lastErr)
 }

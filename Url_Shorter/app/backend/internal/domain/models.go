@@ -30,7 +30,8 @@ type Link struct {
 	IsActive       bool   `gorm:"not null;default:true;index"`
 	IsCustomAlias  bool   `gorm:"not null;default:false"`
 	ExpiresAt      *time.Time
-	LastModifiedBy uint `gorm:"not null"`
+	LastModifiedBy uint   `gorm:"not null"`
+	Version        uint64 `gorm:"not null;default:1"`
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	DeletedAt      gorm.DeletedAt `gorm:"index"`
