@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -34,6 +36,7 @@ type Service struct {
 	urlPolicy     URLPolicy
 	publicBaseURL string
 	group         singleflight.Group
+	codeLocks     sync.Map
 }
 
 func NewService(db *gorm.DB, linkCache *cache.LinkCache, urlPolicy URLPolicy, publicBaseURL string) *Service {
@@ -101,7 +104,7 @@ type Dashboard struct {
 }
 
 func (s *Service) Create(ctx context.Context, input CreateInput) (*domain.Link, error) {
-	longURL, err := s.urlPolicy.Validate(input.LongURL)
+	longURL, err := s.urlPolicy.ValidateContext(ctx, input.LongURL)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +113,9 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*domain.Link, 
 		if err := ValidateAlias(input.CustomAlias); err != nil {
 			return nil, err
 		}
+		lock := s.lockFor(input.CustomAlias)
+		lock.Lock()
+		defer lock.Unlock()
 		link := &domain.Link{
 			Code:           input.CustomAlias,
 			LongURL:        longURL,
@@ -118,6 +124,7 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*domain.Link, 
 			IsCustomAlias:  true,
 			ExpiresAt:      input.ExpiresAt,
 			LastModifiedBy: input.OwnerID,
+			Version:        1,
 		}
 		if err := s.db.WithContext(ctx).Create(link).Error; err != nil {
 			if errors.Is(err, gorm.ErrDuplicatedKey) {
@@ -125,8 +132,8 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*domain.Link, 
 			}
 			return nil, fmt.Errorf("create custom link: %w", err)
 		}
-		if err := s.cache.Invalidate(ctx, link.Code); err != nil {
-			return nil, fmt.Errorf("invalidate new custom link cache: %w", err)
+		if err := s.updateCacheState(ctx, link.Code, link.Version); err != nil {
+			return nil, fmt.Errorf("update new custom link cache state: %w", err)
 		}
 		return link, nil
 	}
@@ -136,6 +143,8 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*domain.Link, 
 		if err != nil {
 			return nil, fmt.Errorf("generate code: %w", err)
 		}
+		lock := s.lockFor(code)
+		lock.Lock()
 		link := &domain.Link{
 			Code:           code,
 			LongURL:        longURL,
@@ -143,15 +152,19 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*domain.Link, 
 			IsActive:       true,
 			ExpiresAt:      input.ExpiresAt,
 			LastModifiedBy: input.OwnerID,
+			Version:        1,
 		}
 		if err := s.db.WithContext(ctx).Create(link).Error; err == nil {
-			if err := s.cache.Invalidate(ctx, link.Code); err != nil {
-				return nil, fmt.Errorf("invalidate new link cache: %w", err)
+			lock.Unlock()
+			if err := s.updateCacheState(ctx, link.Code, link.Version); err != nil {
+				return nil, fmt.Errorf("update new link cache state: %w", err)
 			}
 			return link, nil
 		} else if !errors.Is(err, gorm.ErrDuplicatedKey) {
+			lock.Unlock()
 			return nil, fmt.Errorf("create link: %w", err)
 		} else {
+			lock.Unlock()
 			slog.Warn("short code collision", "attempt", attempt, "code", code)
 		}
 	}
@@ -237,6 +250,9 @@ func (s *Service) Get(ctx context.Context, ownerID uint, code string) (LinkView,
 }
 
 func (s *Service) Update(ctx context.Context, ownerID uint, code string, input UpdateInput) (LinkView, error) {
+	lock := s.lockFor(code)
+	lock.Lock()
+	defer lock.Unlock()
 	var link domain.Link
 	err := s.db.WithContext(ctx).Where("owner_id = ? AND code = ?", ownerID, code).First(&link).Error
 	if err != nil {
@@ -250,7 +266,7 @@ func (s *Service) Update(ctx context.Context, ownerID uint, code string, input U
 		"last_modified_by": input.UpdatedBy,
 	}
 	if input.LongURL != nil {
-		longURL, err := s.urlPolicy.Validate(*input.LongURL)
+		longURL, err := s.urlPolicy.ValidateContext(ctx, *input.LongURL)
 		if err != nil {
 			return LinkView{}, err
 		}
@@ -269,13 +285,16 @@ func (s *Service) Update(ctx context.Context, ownerID uint, code string, input U
 	if err := s.db.WithContext(ctx).Model(&link).Updates(updates).Error; err != nil {
 		return LinkView{}, fmt.Errorf("update link: %w", err)
 	}
-	if err := s.cache.Invalidate(ctx, code); err != nil {
-		return LinkView{}, fmt.Errorf("invalidate updated link cache: %w", err)
+	if err := s.updateCacheState(ctx, code, link.Version+1); err != nil {
+		return LinkView{}, fmt.Errorf("update link cache state: %w", err)
 	}
 	return s.Get(ctx, ownerID, code)
 }
 
 func (s *Service) Delete(ctx context.Context, ownerID uint, code string) error {
+	lock := s.lockFor(code)
+	lock.Lock()
+	defer lock.Unlock()
 	result := s.db.WithContext(ctx).Where("owner_id = ? AND code = ?", ownerID, code).Delete(&domain.Link{})
 	if result.Error != nil {
 		return fmt.Errorf("delete link: %w", result.Error)
@@ -283,8 +302,8 @@ func (s *Service) Delete(ctx context.Context, ownerID uint, code string) error {
 	if result.RowsAffected == 0 {
 		return ErrNotFound
 	}
-	if err := s.cache.Invalidate(ctx, code); err != nil {
-		return fmt.Errorf("invalidate deleted link cache: %w", err)
+	if err := s.deleteCacheState(ctx, code); err != nil {
+		return fmt.Errorf("delete link cache state: %w", err)
 	}
 	return nil
 }
@@ -293,11 +312,17 @@ func (s *Service) Resolve(ctx context.Context, code string) (*domain.Link, error
 	if !validLookupCode(code) {
 		return nil, ErrNotFound
 	}
+	lock := s.lockFor(code)
+	lock.RLock()
+	defer lock.RUnlock()
 	if s.cache.IsMissing(ctx, code) {
 		return nil, ErrNotFound
 	}
 	if cached, err := s.cache.Get(ctx, code); err == nil {
-		return resolvedFromCache(cached)
+		currentVersion, versionErr := s.cache.CurrentVersion(ctx, code)
+		if versionErr == nil && currentVersion == uintVersion(cached.Version) {
+			return resolvedFromCache(cached)
+		}
 	}
 
 	value, err, _ := s.group.Do(code, func() (any, error) {
@@ -313,6 +338,7 @@ func (s *Service) Resolve(ctx context.Context, code string) (*domain.Link, error
 		if link.DeletedAt.Valid {
 			return nil, ErrGone
 		}
+		_ = s.cache.RecordVersion(ctx, link.Code, link.Version)
 		if setErr := s.cache.Set(ctx, &link); setErr != nil {
 			_ = setErr
 		}
@@ -481,4 +507,46 @@ func resolvedFromCache(link *cache.CachedLink) (*domain.Link, error) {
 func startOfDay(value time.Time) time.Time {
 	value = value.UTC()
 	return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func (s *Service) lockFor(code string) *sync.RWMutex {
+	value, _ := s.codeLocks.LoadOrStore(code, &sync.RWMutex{})
+	return value.(*sync.RWMutex)
+}
+
+func (s *Service) invalidate(ctx context.Context, code string) error {
+	err := s.cache.Invalidate(ctx, code)
+	if err == nil {
+		return nil
+	}
+	time.AfterFunc(2*time.Second, func() {
+		_ = s.cache.Invalidate(context.Background(), code)
+	})
+	return err
+}
+
+func (s *Service) updateCacheState(ctx context.Context, code string, version uint64) error {
+	recordErr := s.cache.RecordVersion(ctx, code, version)
+	if recordErr != nil {
+		time.AfterFunc(2*time.Second, func() {
+			_ = s.cache.RecordVersion(context.Background(), code, version)
+		})
+	}
+	invalidateErr := s.invalidate(ctx, code)
+	return errors.Join(recordErr, invalidateErr)
+}
+
+func (s *Service) deleteCacheState(ctx context.Context, code string) error {
+	recordErr := s.cache.RecordDeleted(ctx, code)
+	if recordErr != nil {
+		time.AfterFunc(2*time.Second, func() {
+			_ = s.cache.RecordDeleted(context.Background(), code)
+		})
+	}
+	invalidateErr := s.invalidate(ctx, code)
+	return errors.Join(recordErr, invalidateErr)
+}
+
+func uintVersion(version uint64) string {
+	return strconv.FormatUint(version, 10)
 }

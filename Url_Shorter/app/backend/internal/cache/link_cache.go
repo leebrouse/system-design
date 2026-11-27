@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -12,6 +13,20 @@ import (
 )
 
 var ErrMiss = errors.New("cache miss")
+
+const deletedVersion = "deleted"
+
+var recordVersionScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == "deleted" then
+  return 0
+end
+local current = redis.call("GET", KEYS[1])
+if not current or tonumber(ARGV[1]) >= tonumber(current) then
+  redis.call("SET", KEYS[1], ARGV[1])
+  return 1
+end
+return 0
+`)
 
 type CachedLink struct {
 	ID        uint       `json:"id"`
@@ -95,12 +110,37 @@ func (c *LinkCache) Invalidate(ctx context.Context, code string) error {
 	return c.redis.Del(ctx, linkKey(code), missingKey(code)).Err()
 }
 
+func (c *LinkCache) RecordVersion(ctx context.Context, code string, version uint64) error {
+	return recordVersionScript.Run(
+		ctx,
+		c.redis,
+		[]string{versionKey(code)},
+		strconv.FormatUint(version, 10),
+	).Err()
+}
+
+func (c *LinkCache) RecordDeleted(ctx context.Context, code string) error {
+	return c.redis.Set(ctx, versionKey(code), deletedVersion, 0).Err()
+}
+
+func (c *LinkCache) CurrentVersion(ctx context.Context, code string) (string, error) {
+	value, err := c.redis.Get(ctx, versionKey(code)).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", ErrMiss
+	}
+	return value, err
+}
+
 func linkKey(code string) string {
 	return "link:" + code
 }
 
 func missingKey(code string) string {
 	return "miss:" + code
+}
+
+func versionKey(code string) string {
+	return "linkver:" + code
 }
 
 func jitter(max time.Duration) time.Duration {

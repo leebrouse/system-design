@@ -1463,6 +1463,15 @@ p {
   flex: 1;
 }
 
+.logout-error {
+  position: fixed;
+  z-index: 80;
+  right: 24px;
+  bottom: 24px;
+  max-width: min(420px, calc(100vw - 48px));
+  box-shadow: var(--shadow-md);
+}
+
 /* Responsive */
 
 @media (max-width: 1120px) {
@@ -1793,6 +1802,12 @@ p {
   }
 
   .toast {
+    right: 14px;
+    bottom: 14px;
+    max-width: calc(100vw - 28px);
+  }
+
+  .logout-error {
     right: 14px;
     bottom: 14px;
     max-width: calc(100vw - 28px);

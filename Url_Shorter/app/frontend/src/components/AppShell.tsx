@@ -1,7 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LayoutDashboard, Link2, LogOut } from "lucide-react";
+import { useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { useCurrentUser } from "./ProtectedRoute";
 
 const routeTitles: Record<string, string> = {
@@ -13,12 +14,16 @@ export function AppShell() {
   const navigate = useNavigate();
   const location = useLocation();
   const currentUser = useCurrentUser();
+  const [logoutError, setLogoutError] = useState("");
   const logout = useMutation({
     mutationFn: api.logout,
-    onSettled: () => {
+    onSuccess: () => {
       queryClient.removeQueries({ queryKey: ["me"] });
       queryClient.clear();
       navigate("/login", { replace: true });
+    },
+    onError(err) {
+      setLogoutError(err instanceof ApiError ? err.message : "退出失败，请稍后重试");
     },
   });
   const title = location.pathname.startsWith("/links/")
@@ -64,9 +69,13 @@ export function AppShell() {
           </div>
           <button
             className="icon-button sidebar-logout"
-            onClick={() => logout.mutate()}
+            onClick={() => {
+              setLogoutError("");
+              logout.mutate();
+            }}
             title="退出登录"
             aria-label="退出登录"
+            disabled={logout.isPending}
           >
             <LogOut size={17} />
           </button>
@@ -83,9 +92,13 @@ export function AppShell() {
           </div>
           <button
             className="icon-button"
-            onClick={() => logout.mutate()}
+            onClick={() => {
+              setLogoutError("");
+              logout.mutate();
+            }}
             title="退出登录"
             aria-label="退出登录"
+            disabled={logout.isPending}
           >
             <LogOut size={18} />
           </button>
@@ -98,6 +111,11 @@ export function AppShell() {
           <Outlet />
         </main>
       </div>
+      {logoutError && (
+        <div className="form-notice error logout-error" role="alert">
+          {logoutError}
+        </div>
+      )}
     </div>
   );
 }

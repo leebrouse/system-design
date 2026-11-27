@@ -428,6 +428,7 @@ func (h *Handler) writeLinkError(c *gin.Context, err error) {
 		errors.Is(err, links.ErrCredentialsInURL),
 		errors.Is(err, links.ErrSelfReference),
 		errors.Is(err, links.ErrPrivateAddress),
+		errors.Is(err, links.ErrUnresolvableHost),
 		errors.Is(err, links.ErrURLTooLong):
 		writeError(c, http.StatusUnprocessableEntity, "invalid_target", err.Error())
 	case errors.Is(err, links.ErrCodeExhausted):

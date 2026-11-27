@@ -47,9 +47,14 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("PUBLIC_BASE_URL: %w", err)
 	}
+	appEnv := envString("APP_ENV", "development")
+	cookieSecure := envBool("COOKIE_SECURE", appEnv == "production")
+	if appEnv == "production" && !cookieSecure {
+		return Config{}, fmt.Errorf("COOKIE_SECURE must be true when APP_ENV=production")
+	}
 
 	cfg := Config{
-		AppEnv:              envString("APP_ENV", "development"),
+		AppEnv:              appEnv,
 		HTTPAddr:            envString("HTTP_ADDR", ":8080"),
 		WorkerHealthAddr:    envString("WORKER_HEALTH_ADDR", ":8090"),
 		PublicBaseURL:       strings.TrimRight(publicBaseURL, "/"),
@@ -63,7 +68,7 @@ func Load() (Config, error) {
 		KafkaDLQTopic:       envString("KAFKA_DLQ_TOPIC", "link-clicks-dlq"),
 		SessionTTL:          envDuration("SESSION_TTL", 7*24*time.Hour),
 		CookieName:          envString("COOKIE_NAME", "shortlink_session"),
-		CookieSecure:        envBool("COOKIE_SECURE", false),
+		CookieSecure:        cookieSecure,
 		RegistrationEnabled: envBool("REGISTRATION_ENABLED", true),
 		AllowPrivateURLs:    envBool("ALLOW_PRIVATE_URLS", false),
 		AllowedOrigins:      splitCSV(envString("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000,http://localhost:8080")),
@@ -92,6 +97,7 @@ func TestConfig() Config {
 		SessionTTL:          time.Hour,
 		CookieName:          "shortlink_session",
 		RegistrationEnabled: true,
+		AllowPrivateURLs:    true,
 		AllowedOrigins:      []string{"http://localhost:3000"},
 		IPHashSalt:          "test-salt",
 		AuthRateWindow:      time.Minute,
