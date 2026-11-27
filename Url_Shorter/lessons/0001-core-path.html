@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="用最小闭环理解短链接系统为什么存在，以及创建与重定向两条关键路径。"
+    />
+    <title>Lesson 01 · 短链接系统的最小闭环</title>
+    <link rel="stylesheet" href="../assets/course.css" />
+    <script src="../assets/quiz.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="../README.md">短链接系统 · 教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="../reference/short-link-system.html">完整手册</a>
+          <a href="../reference/architecture-map.html">架构一页图</a>
+          <a href="../reference/glossary.html">术语表</a>
+          <a href="../RESOURCES.md">资源</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Lesson 01 · System Design</p>
+          <h1>先守住重定向：短链系统的最小闭环</h1>
+          <p class="lede">
+            短链接不是把网址“压缩”得更短，而是给一个长网址加上稳定、可管理的代号。
+            这一课只解决一个问题：看懂创建与访问两条路径。
+          </p>
+          <div class="meta-row">
+            <span>约 5 分钟</span>
+            <span>目标：画出最小架构</span>
+            <span>前置知识：HTTP 请求与数据库</span>
+          </div>
+        </header>
+
+        <div class="content-grid">
+          <article class="article">
+            <section aria-labelledby="why">
+              <h2 id="why">一、它到底解决什么问题</h2>
+              <p>
+                一个长网址可能难复制、难放进短信、难印在物料上，也可能在渠道规则里被截断。
+                短链接服务保存一条映射：<code>code → long_url</code>。用户访问短地址时，
+                服务返回重定向响应，让浏览器前往目标地址。
+              </p>
+              <p>
+                表层收益是“更短”。真正值得设计的是第三层能力：
+              </p>
+              <ul>
+                <li><strong>稳定标识：</strong>同一段短码可以长期出现在海报、短信和二维码里。</li>
+                <li><strong>间接控制：</strong>目标地址可以更新，链接可以过期、停用或限制访问。</li>
+                <li><strong>可观测性：</strong>点击可以按渠道、时间和地区聚合，但统计不能拖慢跳转。</li>
+              </ul>
+              <p>
+                这层“间接关系”也带来风险：如果攻击者能让你跳到任意地址，短链域名就可能被用于钓鱼。
+                因此目标 URL 校验和开放重定向防护不是可选项。
+              </p>
+            </section>
+
+            <section aria-labelledby="architecture">
+              <h2 id="architecture">二、先把两条路径分开</h2>
+              <figure class="diagram-scroll">
+                <img
+                  src="../assets/short-link-architecture.svg"
+                  alt="短链接系统架构图：创建路径经过入口、创建服务与数据库；访问路径经过入口、重定向服务、Redis 和必要时回源数据库；点击事件异步进入分析链路。"
+                />
+              </figure>
+              <p class="diagram-caption">
+                实线表示同步请求路径，虚线表示异步事件或响应语义。目标站点由浏览器访问，
+                不由重定向服务代理内容。
+              </p>
+
+              <ol class="flow-list">
+                <li class="write">
+                  <strong>写路径：生成一个新短码</strong>
+                  校验长 URL → 生成候选 code → 在数据库执行唯一插入 → 返回短地址。
+                  唯一性最终由数据库约束裁决，应用层只负责生成和冲突重试。
+                </li>
+                <li>
+                  <strong>读路径：访问一个已有短码</strong>
+                  校验 code → 先查缓存 → 未命中再回源数据库并回填 → 返回
+                  <code>302 Location</code>。点击分析异步发送，不阻塞跳转。
+                </li>
+              </ol>
+            </section>
+
+            <section aria-labelledby="decision">
+              <h2 id="decision">三、一条关键裁决</h2>
+              <div class="callout">
+                <p>
+                  <strong>读路径只做完成跳转所必需的工作。</strong>
+                  查缓存、回源、返回目标地址是同步链路；分析写入、报表聚合、反作弊深检应放到异步链路。
+                  这样一次点击的延迟就不会被分析系统的抖动放大。
+                </p>
+              </div>
+              <p>
+                缓存适合“读很多、可重建”的映射，但它不是事实源。缓存丢了，数据库仍应能恢复结果。
+                数据库唯一约束则负责“同一个 code 只能存在一次”，这是短码可用的底线。
+              </p>
+            </section>
+
+            <section aria-labelledby="practice">
+              <h2 id="practice">四、即时练习</h2>
+
+              <div
+                class="quiz"
+                data-quiz
+                data-correct="a"
+                data-explanation="对。读路径先争取缓存命中，未命中才回源；分析写入不应挡在跳转前面。"
+              >
+                <h3>第 1 题：普通短链访问</h3>
+                <p class="quiz-question">一次普通短链访问，最理想的第一步是什么？</p>
+                <div class="quiz-options">
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="a"
+                    data-feedback=""
+                  >
+                    缓存命中则直接跳转
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="b"
+                    data-feedback="分析写入会把读路径变长，而且分析失败不应阻止跳转。"
+                  >
+                    先同步写入分析事件
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="c"
+                    data-feedback="数据库查询应发生在缓存未命中之后，而不是每次请求都先查库。"
+                  >
+                    先查询数据库再缓存
+                  </button>
+                </div>
+                <p class="quiz-feedback" aria-live="polite">选择一个答案，立即得到反馈。</p>
+              </div>
+
+              <div
+                class="quiz"
+                data-quiz
+                data-correct="b"
+                data-explanation="正确。应用可以生成 code，但最终必须让数据库唯一约束来裁决冲突。"
+              >
+                <h3>第 2 题：短码唯一性</h3>
+                <p class="quiz-question">最终由谁保证短码不会冲突？</p>
+                <div class="quiz-options">
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="a"
+                    data-feedback="多实例本地计数器会漂移，无法充当跨机器的唯一性权威。"
+                  >
+                    应用本地计数器保证
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="b"
+                    data-feedback=""
+                  >
+                    数据库唯一约束保证
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="c"
+                    data-feedback="缓存过期只决定副本何时消失，不会阻止两个请求写入同一个 code。"
+                  >
+                    缓存随机过期来保证
+                  </button>
+                </div>
+                <p class="quiz-feedback" aria-live="polite">选择一个答案，立即得到反馈。</p>
+              </div>
+
+              <div
+                class="quiz"
+                data-quiz
+                data-correct="c"
+                data-explanation="正确。可能变化、需要统计或可能过期的短链，不应让浏览器把它当永久跳转缓存。"
+              >
+                <h3>第 3 题：可修改的短链</h3>
+                <p class="quiz-question">对于未来可能修改目标的短链，通常应返回哪种状态？</p>
+                <div class="quiz-options">
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="a"
+                    data-feedback="永久跳转可能被浏览器或中间缓存长期记住，目标更新后仍跳到旧地址。"
+                  >
+                    永久跳转的三零一码
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="b"
+                    data-feedback="四零六表示无法提供可接受的内容格式，不是短链跳转的语义。"
+                  >
+                    内容协商的四零六码
+                  </button>
+                  <button
+                    class="quiz-option"
+                    type="button"
+                    data-choice="c"
+                    data-feedback=""
+                  >
+                    临时跳转的三零二码
+                  </button>
+                </div>
+                <p class="quiz-feedback" aria-live="polite">选择一个答案，立即得到反馈。</p>
+              </div>
+            </section>
+
+            <section aria-labelledby="recall">
+              <h2 id="recall">五、用 90 秒讲给自己听</h2>
+              <p>
+                不要回看前面。先说出下面这句话的后半段：
+                “用户打开短链后，请求先到边缘入口，然后……”
+              </p>
+              <details>
+                <summary>展开自检清单</summary>
+                <ul class="checklist">
+                  <li>我区分了创建路径和访问路径。</li>
+                  <li>我说出了缓存命中与未命中两种情况。</li>
+                  <li>我说明点击分析为什么异步。</li>
+                  <li>我指出数据库唯一约束才是短码唯一性的最终保证。</li>
+                  <li>我没有把重定向服务说成目标内容的代理服务器。</li>
+                </ul>
+              </details>
+            </section>
+
+            <aside class="source-box" aria-labelledby="primary-source">
+              <h3 id="primary-source">主读材料</h3>
+              <p>
+                先读
+                <a
+                  href="https://github.com/donnemartin/system-design-primer"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  System Design Primer
+                </a>
+                中关于 URL shortening 的练习框架，再对照
+                <a
+                  href="https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  RFC 9110 的重定向语义
+                </a>
+                检查 301 与 302 的差别。
+              </p>
+              <p class="small">
+                本课的架构假设还与 Redis 的
+                <a
+                  href="https://redis.io/docs/latest/develop/use-cases/cache-aside/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  cache-aside 模式
+                </a>
+                、PostgreSQL 的
+                <a
+                  href="https://www.postgresql.org/docs/current/ddl-constraints.html"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  唯一约束
+                </a>
+                和 Kafka 的
+                <a
+                  href="https://kafka.apache.org/documentation/#introduction"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  事件流模型
+                </a>
+                一致。
+              </p>
+            </aside>
+
+            <section aria-labelledby="next">
+              <h2 id="next">下一步</h2>
+              <div class="link-grid">
+                <a href="../reference/short-link-system.html">
+                  <strong>完整设计手册</strong>
+                  <span>数据模型、短码生成、分片、故障与安全。</span>
+                </a>
+                <a href="../reference/architecture-map.html">
+                  <strong>架构一页图</strong>
+                  <span>适合打印，练习时放在旁边对照。</span>
+                </a>
+                <a href="../reference/glossary.html">
+                  <strong>术语表</strong>
+                  <span>统一 code、回源、热点 key、开放重定向等说法。</span>
+                </a>
+              </div>
+            </section>
+
+            <p class="teacher-note">
+              有任何一步不清楚，直接回来问你的教学代理。例如：“为什么不能先写分析事件？”
+              或“什么情况下可以用 301？” 这些问题比继续往下读更值得先解决。
+            </p>
+          </article>
+
+          <aside class="margin-column" aria-labelledby="toc-title">
+            <h2 id="toc-title">本课路线</h2>
+            <ol>
+              <li><a href="#why">它解决什么</a></li>
+              <li><a href="#architecture">两条路径</a></li>
+              <li><a href="#decision">关键裁决</a></li>
+              <li><a href="#practice">即时练习</a></li>
+              <li><a href="#recall">口头复述</a></li>
+            </ol>
+            <p class="small">
+              这一课只建立最小闭环。短码生成算法、分片和故障设计放在完整手册中。
+            </p>
+          </aside>
+        </div>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>短链接系统教学工作区 · Lesson 01</span>
+        <a href="../README.md">返回工作区</a>
+      </div>
+    </footer>
+  </body>
+</html>

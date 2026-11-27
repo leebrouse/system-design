@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="短链接系统的完整设计参考：业务价值、架构、关键路径、短码生成、缓存、分片、安全、容量估算与故障降级。"
+    />
+    <title>短链接系统完整设计手册</title>
+    <link rel="stylesheet" href="../assets/course.css" />
+  </head>
+  <body class="reference">
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="../README.md">短链接系统 · 教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="../lessons/0001-core-path.html">最小闭环课</a>
+          <a href="architecture-map.html">架构一页图</a>
+          <a href="glossary.html">术语表</a>
+          <a href="../RESOURCES.md">资源</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Reference · System Design</p>
+          <h1>短链接系统完整设计手册</h1>
+          <p class="lede">
+            一份可反复查阅的设计底稿：从业务价值到读写路径，从短码唯一性到缓存、分片、安全与容量估算。
+          </p>
+          <div class="meta-row">
+            <span>适合架构讨论与面试准备</span>
+            <span>默认中大规模假设</span>
+            <span>可打印</span>
+          </div>
+          <ul class="page-toc" aria-label="本页目录">
+            <li><a href="#conclusion">结论</a></li>
+            <li><a href="#why">为什么需要</a></li>
+            <li><a href="#requirements">需求边界</a></li>
+            <li><a href="#architecture">整体架构</a></li>
+            <li><a href="#paths">关键路径</a></li>
+            <li><a href="#model">数据模型</a></li>
+            <li><a href="#codegen">短码生成</a></li>
+            <li><a href="#cache">缓存与重定向</a></li>
+            <li><a href="#scale">扩展与分片</a></li>
+            <li><a href="#security">安全</a></li>
+            <li><a href="#api">API</a></li>
+            <li><a href="#capacity">容量估算</a></li>
+            <li><a href="#failure">故障矩阵</a></li>
+            <li><a href="#narration">90 秒讲法</a></li>
+          </ul>
+        </header>
+
+        <div class="content-grid">
+          <article class="article">
+            <section aria-labelledby="conclusion">
+              <h2 id="conclusion">先给结论</h2>
+              <p>
+                短链接系统的本质不是“网址压缩器”，而是一个高可用、
+                读多写少的<strong>间接寻址服务</strong>：它把稳定短码映射到可管理的长网址，
+                再通过 HTTP 重定向把用户送往目标站点。
+              </p>
+              <div class="callout">
+                <p>
+                  最小而可靠的设计是：<strong>无状态重定向服务 + Redis 读缓存 + 带唯一约束的链接库</strong>。
+                  点击分析通过事件流异步处理。真正复杂的地方不在“把数字转成 62 进制”，
+                  而在短码唯一性、可修改链接的缓存语义、热点流量、恶意跳转和多地域一致性。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="why">
+              <h2 id="why">为什么需要这个系统</h2>
+              <p>
+                长网址可以直接分享，但一旦进入短信、二维码、海报、客服话术或广告渠道，
+                它会暴露出一组管理问题：太长、太难记、无法统一更换、无法按渠道统计，也不方便失效控制。
+                短链接通过一层映射把“公开入口”和“当前目标地址”拆开。
+              </p>
+
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>问题</th>
+                      <th>短链提供的机制</th>
+                      <th>用户得到的结果</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>链接太长、难传播</td>
+                      <td>稳定短码替代长网址</td>
+                      <td>更适合短信、二维码、口播和印刷</td>
+                    </tr>
+                    <tr>
+                      <td>目标地址可能变化</td>
+                      <td><code>code → long_url</code> 可更新</td>
+                      <td>不必重印已经发布出去的入口</td>
+                    </tr>
+                    <tr>
+                      <td>需要知道投放效果</td>
+                      <td>每次跳转产生可聚合事件</td>
+                      <td>按渠道、时间、地域统计点击</td>
+                    </tr>
+                    <tr>
+                      <td>链接需要回收或隔离</td>
+                      <td>过期、停用、风控与权限管理</td>
+                      <td>降低失控链接和恶意跳转的影响</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <p>
+                它也不是“加密”或“匿名访问”。短链域名通常仍然决定用户信任，
+                所以短链服务必须把开放重定向、钓鱼滥用和隐私问题纳入设计。
+                OWASP 将“未校验的重定向”视为可被用于钓鱼和绕过域名校验的攻击面。
+              </p>
+            </section>
+
+            <section aria-labelledby="requirements">
+              <h2 id="requirements">需求边界与设计假设</h2>
+              <h3>功能需求</h3>
+              <ul>
+                <li>创建短链，可选自定义别名、过期时间和归属账号。</li>
+                <li>按短码跳转到目标 URL；支持停用、修改和过期。</li>
+                <li>记录点击事件并生成基础分析，允许延迟。</li>
+                <li>管理端具备鉴权、审计、配额和风控。</li>
+              </ul>
+
+              <h3>非功能需求</h3>
+              <ul>
+                <li><strong>读多写少：</strong>访问量通常远高于创建量，默认按 100:1 设计。</li>
+                <li><strong>低延迟：</strong>跳转服务内部 p99 应尽可能低，缓存命中路径不能等分析写入。</li>
+                <li><strong>高可用：</strong>缓存或数据库短暂故障时，已有链接尽量继续可解析。</li>
+                <li><strong>强唯一：</strong>一个公开短码在当前命名空间内只能对应一条有效记录。</li>
+                <li><strong>最终一致：</strong>点击统计、报表和反作弊可以延迟，不能反向阻塞跳转。</li>
+              </ul>
+
+              <div class="callout note">
+                <p>
+                  本手册的容量示例假设每天新增 1000 万条链接、每天 10 亿次跳转、峰值约为平均值 3 倍。
+                  这只是用于展示计算方法的假设，不是产品事实。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="architecture">
+              <h2 id="architecture">整体架构</h2>
+              <figure class="diagram-scroll">
+                <img
+                  src="../assets/short-link-architecture.svg"
+                  alt="短链接系统架构图：创建者经边缘入口到创建服务并写数据库；访问者经边缘入口到重定向服务，优先读 Redis，未命中回源数据库；点击事件异步进入 Kafka 和分析存储；重定向服务返回 302 让浏览器访问目标站点。"
+                />
+                <figcaption class="diagram-caption">
+                  同一张图同时展示同步读、同步写、缓存回源和异步分析。
+                  关键边界是：重定向服务返回地址，不代理目标内容。
+                </figcaption>
+              </figure>
+
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>组件</th>
+                      <th>职责</th>
+                      <th>为什么需要</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>CDN / WAF / API 网关</td>
+                      <td>终止 TLS、限流、鉴权、基础攻击防护、边缘缓存</td>
+                      <td>把无效与恶意流量挡在核心服务外</td>
+                    </tr>
+                    <tr>
+                      <td>创建 / 管理服务</td>
+                      <td>校验 URL、生成短码、写入元数据、管理生命周期</td>
+                      <td>写路径需要更严格的校验和权限</td>
+                    </tr>
+                    <tr>
+                      <td>重定向服务</td>
+                      <td>完成 code 查询与 HTTP 重定向</td>
+                      <td>无状态，可按请求量水平扩容</td>
+                    </tr>
+                    <tr>
+                      <td>Redis 缓存</td>
+                      <td>保存热点 code 到目标地址的映射</td>
+                      <td>减少数据库读压力，压低跳转延迟</td>
+                    </tr>
+                    <tr>
+                      <td>链接数据库</td>
+                      <td>保存事实数据并保证短码唯一</td>
+                      <td>缓存可丢，事实数据必须可恢复</td>
+                    </tr>
+                    <tr>
+                      <td>Kafka / Queue</td>
+                      <td>缓冲点击事件，连接跳转与分析系统</td>
+                      <td>解耦流量峰值，允许分析侧独立扩容</td>
+                    </tr>
+                    <tr>
+                      <td>分析存储</td>
+                      <td>聚合点击、渠道、趋势与风控特征</td>
+                      <td>查询模式与在线链接库不同</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section aria-labelledby="paths">
+              <h2 id="paths">关键路径</h2>
+              <h3>创建短链</h3>
+              <ol class="step-list">
+                <li>鉴权、配额与请求幂等检查。</li>
+                <li>校验协议、域名、长度、重定向风险。</li>
+                <li>生成候选 code，执行数据库唯一插入。</li>
+                <li>提交后返回短地址；缓存预热可选。</li>
+              </ol>
+              <p>
+                创建请求必须等待事实数据提交成功后再返回，否则用户会拿到一个暂时不能解析的短链。
+                如果客户端因超时重试，使用幂等键避免重复创建。自定义别名冲突应返回明确的
+                <code>409 Conflict</code>。
+              </p>
+
+              <h3>访问短链</h3>
+              <ol class="step-list">
+                <li>边缘层做限流、封禁与基础格式校验。</li>
+                <li>读取 <code>link:{code}</code>，命中则立即响应。</li>
+                <li>未命中则回源数据库，并回填带 TTL 的缓存。</li>
+                <li>检查状态和过期时间，返回 302 或对应错误。</li>
+              </ol>
+              <p>
+                点击事件在响应前后异步发送。即使 Kafka 或分析系统不可用，
+                跳转也应完成；允许少量事件丢失或用本地队列补偿，取决于业务对统计准确性的要求。
+              </p>
+
+              <div class="callout">
+                <p>
+                  <strong>响应体不应承载目标内容。</strong>
+                  重定向响应只提供 <code>Location</code>，真正的目标请求由用户代理发起。
+                  这使短链服务保持轻量，也避免它变成目标内容的代理与信任边界。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="model">
+              <h2 id="model">数据模型</h2>
+              <pre><code>links
+  id             bigint primary key
+  code           varchar(16) not null
+  long_url       text not null
+  owner_id       bigint
+  status         smallint not null
+  created_at     timestamp not null
+  expires_at     timestamp
+  version        bigint not null
+  custom_alias   boolean not null
+  unique (code)
+
+click_events
+  event_id       uuid
+  code           varchar(16)
+  occurred_at    timestamp
+  channel        varchar(64)
+  country        varchar(8)
+  user_agent     text
+  ip_hash        varchar(64)
+  request_id     varchar(64)</code></pre>
+              <p>
+                在线链接表与点击事件表应采用不同存储策略。前者需要按 code 低延迟点查与严格唯一性；
+                后者是追加写、按时间聚合、可分区保留的事件流。
+              </p>
+              <p>
+                跨多个数据库分片时，不能只依赖“应用先查重、再插入”，因为两个并发请求可能同时通过查重。
+                必须让 code 有确定的路由分片，并在该分片内以唯一约束裁决冲突。
+              </p>
+            </section>
+
+            <section aria-labelledby="codegen">
+              <h2 id="codegen">短码生成</h2>
+              <h3>先算命名空间</h3>
+              <div class="metric-grid">
+                <div class="metric">
+                  <strong>62<sup>7</sup></strong>
+                  <span>约 3.52 万亿个组合</span>
+                </div>
+                <div class="metric">
+                  <strong>62<sup>8</sup></strong>
+                  <span>约 218 万亿个组合</span>
+                </div>
+                <div class="metric">
+                  <strong>10 年</strong>
+                  <span>每天 1000 万条约 365 亿条</span>
+                </div>
+              </div>
+              <p>
+                7 位 Base62 在很早期就够用，但当存量增长到几十亿时，随机生成发生碰撞的概率会上升，
+                带来更多重试。8 位是更稳妥的默认值，除非产品明确要求极短。
+              </p>
+
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>策略</th>
+                      <th>优点</th>
+                      <th>主要问题</th>
+                      <th>适用场景</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>随机 Base62</td>
+                      <td>难枚举、实现简单、无中心瓶颈</td>
+                      <td>可能碰撞，需要唯一约束和重试</td>
+                      <td>默认推荐</td>
+                    </tr>
+                    <tr>
+                      <td>哈希长 URL</td>
+                      <td>同一 URL 可得到稳定结果</td>
+                      <td>截断后碰撞；会泄露两个入口是否相同</td>
+                      <td>明确需要去重的内部系统</td>
+                    </tr>
+                    <tr>
+                      <td>分布式递增序列再编码</td>
+                      <td>无碰撞、码长紧凑</td>
+                      <td>可枚举、暴露业务量，需要混淆</td>
+                      <td>受控内部系统</td>
+                    </tr>
+                    <tr>
+                      <td>自定义别名</td>
+                      <td>可读、适合品牌传播</td>
+                      <td>需要预留词、审核和冲突处理</td>
+                      <td>营销与品牌链接</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h3>推荐生成流程</h3>
+              <ol>
+                <li>用密码学安全的随机数生成 8 位候选 code。</li>
+                <li>过滤保留字和明显冒犯词，检查自定义别名策略。</li>
+                <li>执行数据库唯一插入。</li>
+                <li>冲突则重新生成，通常重试 2 到 3 次即可。</li>
+                <li>持续冲突时放大码长或触发容量告警。</li>
+              </ol>
+              <p>
+                Base62 是否区分大小写要统一。路径若会被代理或客户端意外规范化为小写，
+                大小写敏感的 code 可能产生“看起来一样、实际不同”的入口。
+                需要更宽容时可考虑 Base36 或去除易混字符的字母表，但要重新计算容量。
+              </p>
+            </section>
+
+            <section aria-labelledby="cache">
+              <h2 id="cache">缓存与重定向语义</h2>
+              <h3>Cache-aside 读路径</h3>
+              <div class="formula">
+                请求 code
+                → GET link:{code}
+                → 命中：校验状态与过期时间 → 302
+                → 未命中：查库 → 回填 TTL → 302
+              </div>
+              <p>
+                Redis 官方的 cache-aside 模式强调由应用管理缓存：读时按需加载，写时更新事实源并使缓存失效。
+                短链映射天然适合这种模式，因为允许短暂陈旧，且缓存丢了可以从数据库重建。
+              </p>
+              <ul>
+                <li>缓存值至少包含目标 URL、状态、过期时间与版本。</li>
+                <li>TTL 加随机抖动，避免大量 key 同时过期。</li>
+                <li>更新链接后删除旧缓存，而不是把不确定的新值强塞进去。</li>
+                <li>不存在的 code 可短 TTL 负缓存，减少恶意扫号直接打库。</li>
+                <li>热点 key 可在应用本地做极短 TTL 的二级缓存。</li>
+              </ul>
+
+              <h3>301 还是 302</h3>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>状态码</th>
+                      <th>语义</th>
+                      <th>对短链的影响</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>301 Moved Permanently</td>
+                      <td>目标永久迁移</td>
+                      <td>浏览器或中间缓存可能长期记住，后续请求不再到达短链服务</td>
+                    </tr>
+                    <tr>
+                      <td>302 Found</td>
+                      <td>目标暂时位于另一 URI</td>
+                      <td>更适合可能修改、过期或需要持续统计的链接</td>
+                    </tr>
+                    <tr>
+                      <td>404 Not Found</td>
+                      <td>资源不存在</td>
+                      <td>未知 code，可按业务隐藏内部状态</td>
+                    </tr>
+                    <tr>
+                      <td>410 Gone</td>
+                      <td>资源曾存在但已不可用</td>
+                      <td>适合明确过期或已删除的链接</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p>
+                RFC 9110 对 3xx 的定义确定了重定向语义，RFC 9111 则说明缓存如何判断响应是否新鲜。
+                如果业务要求每次点击都到服务端计数，不能只返回 301；
+                即使使用 302，也要明确设置缓存头，避免中间层自行复用响应。
+              </p>
+              <div class="callout warn">
+                <p>
+                  “会不会被缓存”不只由 301 或 302 决定，还取决于响应头、请求头与中间缓存策略。
+                  对可修改链接，至少应显式设置 <code>Cache-Control</code>，并在产品需求中说明是否接受边缘缓存。
+                </p>
+              </div>
+            </section>
+
+            <section aria-labelledby="scale">
+              <h2 id="scale">扩展与分片</h2>
+              <h3>优先做的扩展</h3>
+              <ol>
+                <li>把重定向服务做成无状态，放在负载均衡后面水平扩容。</li>
+                <li>增加 Redis 缓存，承接重复读。</li>
+                <li>把点击分析移到异步事件流。</li>
+                <li>再根据数据量和写吞吐拆分链接库。</li>
+              </ol>
+
+              <h3>数据库分片</h3>
+              <p>
+                以 <code>code</code> 的哈希作为分片键，让同一个 code 永远路由到同一个分片。
+                这与 Redis Cluster 按 key 计算哈希槽的思路一致。
+                不要用 <code>long_url</code> 做主分片键，否则短码查询需要广播。
+              </p>
+              <div class="formula">
+                shard = hash(code) % shard_count
+              </div>
+              <p>
+                扩分片时，取模的结果会变化。生产系统应优先选择可渐进迁移的方式，
+                例如预分很多逻辑槽、一致性哈希或由元数据服务维护 code 区间。
+                分片迁移期间要同时支持双读和可回滚写入。
+              </p>
+
+              <h3>热点链接</h3>
+              <p>
+                一条被大规模投放的短链会形成热点 key。数据库可以随机分散请求，
+                但单个 code 无法被“随机打散”成不同记录。
+                常用手段是应用本地缓存、CDN 边缘缓存、读副本和请求合并。
+                如果要求实时统计每一次点击，就必须接受边缘缓存会吞掉一部分事件的取舍。
+              </p>
+
+              <h3>多地域</h3>
+              <p>
+                初期不必做全球双活。更稳妥的顺序是：区域读副本与就近缓存，
+                再演进到按 code 归属地域、跨地域复制元数据。
+                多个地域同时接受同一短码创建会重新引入全局唯一性问题。
+              </p>
+            </section>
+
+            <section aria-labelledby="security">
+              <h2 id="security">安全、滥用与隐私</h2>
+              <p>
+                短链接服务天然会隐藏目标地址，因此可能被用于钓鱼、恶意软件分发或绕过域名信誉检查。
+                OWASP 的未校验重定向指南建议对跳转目标实施可信校验、避免把不可信输入直接放入
+                <code>Location</code>，并对危险协议和绕过形式保持警惕。
+              </p>
+              <ul>
+                <li>只允许 <code>http:</code> 与 <code>https:</code>，拒绝脚本协议和异常编码。</li>
+                <li>创建时做域名信誉、恶意网址库、保留域名和自引用检查。</li>
+                <li>按账号、IP、域名和短码做创建配额与访问限流。</li>
+                <li>对高风险链接启用拦截页、人工复核或组织级白名单。</li>
+                <li>若做链接预览，必须把抓取器放进隔离环境，防止 SSRF 访问内网。</li>
+                <li>管理操作保留审计日志，修改目标地址需要更强权限。</li>
+                <li>点击日志中的 IP、User-Agent 等按隐私要求脱敏、哈希或缩短保留期。</li>
+              </ul>
+              <p>
+                安全策略要与缓存配合。被封禁或已删除的短链要从缓存中移除，
+                或者让缓存值携带可快速失效的风险版本。
+              </p>
+            </section>
+
+            <section aria-labelledby="api">
+              <h2 id="api">最小 API 设计</h2>
+              <pre><code>POST /api/v1/links
+Idempotency-Key: 7e1d...
+{
+  "long_url": "https://example.com/campaign/2026",
+  "custom_alias": "launch",
+  "expires_at": "2026-12-31T23:59:59Z"
+}
+
+201 Created
+{
+  "code": "launch",
+  "short_url": "https://sho.rt/launch"
+}
+
+GET /{code}
+302 Found
+Location: https://example.com/campaign/2026
+Cache-Control: no-store
+
+PATCH /api/v1/links/{code}
+{ "long_url": "https://example.com/new-target" }
+
+DELETE /api/v1/links/{code}
+204 No Content</code></pre>
+              <p>
+                创建接口应把唯一约束冲突映射为可区分的错误。访问接口的错误码要避免泄露不必要的信息，
+                但过期链接一般可以用 410 表达“曾经存在、现在不可用”。
+              </p>
+            </section>
+
+            <section aria-labelledby="capacity">
+              <h2 id="capacity">容量估算示例</h2>
+              <div class="metric-grid">
+                <div class="metric">
+                  <strong>11.6k</strong>
+                  <span>平均跳转 QPS</span>
+                </div>
+                <div class="metric">
+                  <strong>34.7k</strong>
+                  <span>3 倍峰值跳转 QPS</span>
+                </div>
+                <div class="metric">
+                  <strong>347</strong>
+                  <span>3 倍峰值创建 QPS</span>
+                </div>
+              </div>
+              <div class="formula">
+                平均跳转 QPS = 10 亿 / 86,400 ≈ 11,574
+                峰值跳转 QPS ≈ 11,574 × 3 ≈ 34,722
+
+                平均创建 QPS = 1000 万 / 86,400 ≈ 116
+                峰值创建 QPS ≈ 116 × 3 ≈ 347
+              </div>
+              <p>
+                如果每条链接及索引约占用 700 字节，五年新增约 182.5 亿行，
+                原始在线数据约 12.8 TB。加上索引、副本和碎片，规划到 25 至 40 TB 更合理。
+                每天 10 亿条点击事件、每条 200 字节，会产生约 200 GB 原始事件数据。
+              </p>
+              <p>
+                容量估算的目的不是得到精确答案，而是决定顺序：先加缓存还是先分片、
+                分析链路是否能独立扩容、热点链接是否可能把单 key 压垮。
+              </p>
+            </section>
+
+            <section aria-labelledby="failure">
+              <h2 id="failure">故障与降级矩阵</h2>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>故障</th>
+                      <th>直接影响</th>
+                      <th>降级策略</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>Redis 故障</td>
+                      <td>缓存未命中增加，数据库承压</td>
+                      <td>熔断缓存客户端、限制回源并发、暂时拒绝低优先级流量</td>
+                    </tr>
+                    <tr>
+                      <td>数据库主库故障</td>
+                      <td>创建和修改不可用</td>
+                      <td>已有链接继续从缓存读取，进入只读降级</td>
+                    </tr>
+                    <tr>
+                      <td>分析队列故障</td>
+                      <td>点击报表延迟</td>
+                      <td>跳转继续；本地缓冲或按采样降级，不在主链路阻塞</td>
+                    </tr>
+                    <tr>
+                      <td>热点链接爆发</td>
+                      <td>单 key 与单分片压力过高</td>
+                      <td>本地缓存、边缘缓存、请求合并、临时只读</td>
+                    </tr>
+                    <tr>
+                      <td>恶意扫号</td>
+                      <td>大量 404 回源与数据库查询</td>
+                      <td>限流、负缓存、布隆过滤器、WAF 规则</td>
+                    </tr>
+                    <tr>
+                      <td>目标地址被举报</td>
+                      <td>继续跳转会造成安全风险</td>
+                      <td>快速停用、删除缓存、拦截页、人工复核</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section aria-labelledby="narration">
+              <h2 id="narration">90 秒设计讲法</h2>
+              <p>
+                “短链接系统把稳定短码映射到长 URL，访问时返回 302 让浏览器前往目标站点。
+                它解决的不只是长度问题，更重要的是可更换目标、可统计、可停用和可分发。
+                我把创建与访问拆成两条路径：创建时严格校验，随机生成 8 位 Base62 code，
+                依赖数据库唯一约束处理碰撞；访问时经过边缘限流，优先读 Redis，
+                未命中再回源数据库并回填 TTL，最后返回重定向。
+                点击事件异步进入 Kafka，分析系统独立扩容，绝不阻塞跳转。
+                扩展时先做无状态服务、缓存和异步化，再按 code 分片数据库。
+                对可能修改的链接使用临时重定向和明确缓存头；
+                最后通过 URL 校验、域名信誉、限流和审计处理开放重定向与滥用风险。”
+              </p>
+            </section>
+
+            <section aria-labelledby="levels">
+              <h2 id="levels">按规模选择复杂度</h2>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>阶段</th>
+                      <th>够用的方案</th>
+                      <th>何时升级</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>MVP</td>
+                      <td>单 API、关系库唯一约束、可选 Redis、同步基础日志</td>
+                      <td>数据库读压力、分析写入或跳转延迟开始互相影响</td>
+                    </tr>
+                    <tr>
+                      <td>增长期</td>
+                      <td>无状态服务、Redis cache-aside、Kafka 异步分析、限流</td>
+                      <td>单库容量、热点 key 或单地域故障成为风险</td>
+                    </tr>
+                    <tr>
+                      <td>大规模</td>
+                      <td>按 code 分片、多副本、边缘缓存、风控平台、区域化部署</td>
+                      <td>业务要求和合规要求推动，而不是为了堆组件</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p>
+                好的设计不是一开始就上全球双活，而是明确当前规模的关键瓶颈，
+                并留下可演进的边界。
+              </p>
+            </section>
+
+            <aside class="source-box" aria-labelledby="sources">
+              <h3 id="sources">主要来源</h3>
+              <ul>
+                <li>
+                  <a
+                    href="https://www.rfc-editor.org/rfc/rfc9110.html"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    RFC 9110: HTTP Semantics
+                  </a>
+                  ：重定向状态码与 <code>Location</code> 语义。
+                </li>
+                <li>
+                  <a
+                    href="https://www.rfc-editor.org/rfc/rfc9111.html"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    RFC 9111: HTTP Caching
+                  </a>
+                  ：浏览器、CDN 与共享缓存的响应复用规则。
+                </li>
+                <li>
+                  <a
+                    href="https://redis.io/docs/latest/develop/use-cases/cache-aside/"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Redis cache-aside
+                  </a>
+                  ：按需加载、更新事实源与缓存失效。
+                </li>
+                <li>
+                  <a
+                    href="https://www.postgresql.org/docs/current/ddl-constraints.html"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    PostgreSQL Constraints
+                  </a>
+                  ：唯一约束作为短码唯一性的最终裁决。
+                </li>
+                <li>
+                  <a
+                    href="https://kafka.apache.org/documentation/#introduction"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Apache Kafka Introduction
+                  </a>
+                  ：事件流、实时捕获与异步处理。
+                </li>
+                <li>
+                  <a
+                    href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Redis cluster specification
+                  </a>
+                  ：按 key 分片与哈希槽。
+                </li>
+                <li>
+                  <a
+                    href="https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    OWASP Unvalidated Redirects and Forwards
+                  </a>
+                  ：开放重定向与跳转目标校验。
+                </li>
+                <li>
+                  <a
+                    href="https://github.com/donnemartin/system-design-primer"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    System Design Primer
+                  </a>
+                  ：系统设计练习框架与扩展问题。
+                </li>
+              </ul>
+            </aside>
+
+            <p class="teacher-note">
+              如果你正在准备面试，先用自己的话讲 90 秒版本，再让教学代理追问。
+              如果你正在做项目，先从 MVP 方案开始，只在你能说出具体瓶颈时增加组件。
+            </p>
+          </article>
+
+          <aside class="margin-column" aria-labelledby="margin-toc">
+            <h2 id="margin-toc">反复查阅</h2>
+            <ol>
+              <li><a href="#why">业务价值</a></li>
+              <li><a href="#architecture">组件与边界</a></li>
+              <li><a href="#model">数据模型</a></li>
+              <li><a href="#codegen">短码策略</a></li>
+              <li><a href="#cache">缓存与 301/302</a></li>
+              <li><a href="#security">安全与滥用</a></li>
+              <li><a href="#capacity">容量公式</a></li>
+              <li><a href="#failure">故障降级</a></li>
+              <li><a href="#narration">口头讲法</a></li>
+            </ol>
+            <p class="small">
+              一页速查请打开
+              <a href="architecture-map.html">架构一页图</a>。
+            </p>
+          </aside>
+        </div>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>Reference 01 · 短链接系统完整设计手册</span>
+        <a href="../lessons/0001-core-path.html">回到最小闭环课</a>
+      </div>
+    </footer>
+  </body>
+</html>

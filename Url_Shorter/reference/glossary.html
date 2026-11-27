@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="短链接系统设计术语表：短码、事实源、cache-aside、热点 key、分片、开放重定向等。"
+    />
+    <title>短链接系统术语表</title>
+    <link rel="stylesheet" href="../assets/course.css" />
+  </head>
+  <body class="reference">
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="../README.md">短链接系统 · 教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="../lessons/0001-core-path.html">最小闭环课</a>
+          <a href="short-link-system.html">完整手册</a>
+          <a href="architecture-map.html">架构一页图</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Reference · Glossary</p>
+          <h1>短链接系统术语表</h1>
+          <p class="lede">
+            课程、架构图和设计手册统一使用这里的说法。遇到新术语先补充定义，再继续讲架构。
+          </p>
+        </header>
+
+        <article class="article">
+          <dl class="glossary-list">
+            <dt>短码（code）</dt>
+            <dd>
+              短链接路径中公开出现的标识，例如 <code>sho.rt/aB3k9Qx2</code> 里的
+              <code>aB3k9Qx2</code>。它在命名空间内必须唯一，并与一条链接记录关联。
+            </dd>
+
+            <dt>目标 URL（long_url）</dt>
+            <dd>
+              用户最终被重定向到的完整地址。它可能被修改、停用或过期，因此不应假设一条短码永远对应同一个值。
+            </dd>
+
+            <dt>间接寻址</dt>
+            <dd>
+              系统先通过短码找到当前目标，再执行跳转。它让公开入口与目标地址解耦，
+              也是“可更新、可统计、可停用”能力的来源。
+            </dd>
+
+            <dt>事实源（source of truth）</dt>
+            <dd>
+              最终可信的数据存储。短链系统中通常是链接数据库。缓存可以丢失或短暂陈旧，
+              但事实源必须能恢复正确映射。
+            </dd>
+
+            <dt>cache-aside</dt>
+            <dd>
+              应用先查缓存，未命中再查事实源并回填缓存；写操作更新事实源并使缓存失效。
+              Redis 官方文档将其描述为按需加载的常见缓存模式。
+            </dd>
+
+            <dt>缓存命中 / 未命中</dt>
+            <dd>
+              命中表示在缓存中找到了可用结果；未命中表示需要回源查询。
+              未命中率过高会让缓存失去保护数据库的作用。
+            </dd>
+
+            <dt>回源</dt>
+            <dd>
+              缓存未命中时，请求继续访问数据库或其他上游系统以取得真实数据。
+              回源必须限制并发，避免缓存故障时把数据库瞬间压垮。
+            </dd>
+
+            <dt>TTL</dt>
+            <dd>
+              缓存条目的存活时间。短链缓存通常设置有限 TTL，并加入随机抖动，
+              防止大量条目同时过期形成缓存雪崩。
+            </dd>
+
+            <dt>缓存雪崩</dt>
+            <dd>
+              大量缓存条目在同一时间失效，导致请求集中回源。
+              常用缓解手段包括 TTL 抖动、预热、请求合并和上游限流。
+            </dd>
+
+            <dt>缓存击穿 / 缓存踩踏</dt>
+            <dd>
+              一个极热 key 失效后，大量并发请求同时回源。
+              需要通过互斥重建、单飞请求、旧值短时续用或本地缓存来合并查询。
+            </dd>
+
+            <dt>缓存穿透</dt>
+            <dd>
+              攻击者不断请求不存在的短码，使请求绕过缓存直接打数据库。
+              可用短 TTL 负缓存、限流和布隆过滤器降低影响。
+            </dd>
+
+            <dt>热点 key</dt>
+            <dd>
+              访问频率远高于其他条目的缓存键。单个短码被大规模投放时会形成热点，
+              单纯增加分片数量不能自动拆分同一个 key 的访问。
+            </dd>
+
+            <dt>分片（sharding）</dt>
+            <dd>
+              按某个键把数据分布到多个数据库或缓存节点。短链系统通常按
+              <code>hash(code)</code> 分片，确保同一短码的路由稳定。
+            </dd>
+
+            <dt>哈希槽</dt>
+            <dd>
+              把 key 空间预先划分为多个槽，再把槽分配给节点。
+              Redis Cluster 使用哈希槽来分布 key，扩容时迁移槽比重新计算所有取模更可控。
+            </dd>
+
+            <dt>Base62</dt>
+            <dd>
+              使用 62 个字符表示数字或随机字节的编码方式，常见字符集由数字、大小写字母组成。
+              它适合 URL 路径，但需要明确大小写策略并重新计算容量。
+            </dd>
+
+            <dt>短码碰撞</dt>
+            <dd>
+              两个创建请求生成了同一个候选 code。最终必须由唯一约束发现冲突，
+              再由应用重新生成或返回冲突错误。
+            </dd>
+
+            <dt>幂等（idempotency）</dt>
+            <dd>
+              同一业务请求重复提交时，结果与只提交一次相同。
+              创建短链时可用幂等键避免客户端超时重试产生多条重复记录。
+            </dd>
+
+            <dt>301 Moved Permanently</dt>
+            <dd>
+              HTTP 永久重定向语义。浏览器和中间缓存可能长期记住结果，
+              因此不适合目标可能变化或仍需每次统计的短链。
+            </dd>
+
+            <dt>302 Found</dt>
+            <dd>
+              HTTP 临时重定向语义。更常用于可能变化、过期或需要经过服务端处理的短链。
+              是否可缓存仍要由响应头和缓存策略明确控制。
+            </dd>
+
+            <dt>开放重定向</dt>
+            <dd>
+              应用接受外部不可信输入并据此跳转到任意地址。攻击者可利用可信短链域名进行钓鱼，
+              OWASP 将其列为需要校验和防护的安全问题。
+            </dd>
+
+            <dt>SSRF</dt>
+            <dd>
+              服务端请求伪造。若短链系统提供链接预览或抓取标题，必须防止攻击者诱导服务访问内网或云元数据地址。
+            </dd>
+
+            <dt>最终一致</dt>
+            <dd>
+              数据副本不会在同一瞬间完全一致，但经过短暂延迟后收敛到相同结果。
+              点击分析通常采用最终一致；短码唯一性不能采用这种弱保证。
+            </dd>
+
+            <dt>p99 延迟</dt>
+            <dd>
+              按延迟排序后，99% 请求不超过的阈值。它比平均值更能暴露缓存未命中、
+              热点和故障降级造成的尾部体验问题。
+            </dd>
+          </dl>
+
+          <aside class="source-box" aria-labelledby="sources">
+            <h3 id="sources">定义依据</h3>
+            <p>
+              重定向与缓存语义参考
+              <a
+                href="https://www.rfc-editor.org/rfc/rfc9110.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                RFC 9110
+              </a>
+              和
+              <a
+                href="https://www.rfc-editor.org/rfc/rfc9111.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                RFC 9111
+              </a>
+              ；缓存模式参考
+              <a
+                href="https://redis.io/docs/latest/develop/use-cases/cache-aside/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Redis cache-aside
+              </a>
+              ；分片参考
+              <a
+                href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Redis Cluster 规范
+              </a>
+              ；安全参考
+              <a
+                href="https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                OWASP 重定向防护指南
+              </a>
+              。
+            </p>
+          </aside>
+        </article>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>Reference · 短链接系统术语表</span>
+        <a href="../README.md">返回工作区</a>
+      </div>
+    </footer>
+  </body>
+</html>

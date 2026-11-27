@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="短链接系统架构一页图：关键组件、同步与异步边界、读写路径及设计底线。"
+    />
+    <title>短链接系统架构一页图</title>
+    <link rel="stylesheet" href="../assets/course.css" />
+  </head>
+  <body class="reference">
+    <header class="topbar">
+      <div class="shell">
+        <a class="brand" href="../README.md">短链接系统 · 教学工作区</a>
+        <nav class="topnav" aria-label="工作区导航">
+          <a href="../lessons/0001-core-path.html">最小闭环课</a>
+          <a href="short-link-system.html">完整手册</a>
+          <a href="glossary.html">术语表</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="shell">
+        <header class="doc-header">
+          <p class="kicker">Reference · Architecture Map</p>
+          <h1>短链接系统架构一页图</h1>
+          <p class="lede">
+            一张图、四条路径、五个不可妥协。适合打印后放在旁边，练习时逐项核对。
+          </p>
+        </header>
+
+        <article class="article">
+          <figure class="diagram-scroll">
+            <img
+              src="../assets/short-link-architecture.svg"
+              alt="短链接系统完整架构图，展示创建、访问、缓存回源、异步分析和 302 返回目标地址的关系。"
+            />
+            <figcaption class="diagram-caption">
+              同步路径追求短和稳定，异步路径承接可延迟的分析工作。
+            </figcaption>
+          </figure>
+
+          <section aria-labelledby="paths">
+            <h2 id="paths">四条路径</h2>
+            <ol class="flow-list">
+              <li class="write">
+                <strong>创建</strong>
+                入口校验与鉴权 → 生成候选 code → 数据库唯一插入 → 返回短地址。
+              </li>
+              <li>
+                <strong>访问命中</strong>
+                请求短码 → Redis 命中 → 检查有效性与过期 → 返回 302。
+              </li>
+              <li>
+                <strong>访问未命中</strong>
+                请求短码 → 缓存未命中 → 数据库回源 → 回填 TTL → 返回 302。
+              </li>
+              <li>
+                <strong>分析</strong>
+                跳转产生点击事件 → Kafka / Queue → 分析存储与报表。
+              </li>
+            </ol>
+          </section>
+
+          <section aria-labelledby="rules">
+            <h2 id="rules">五个不可妥协</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>底线</th>
+                    <th>原因</th>
+                    <th>落地方式</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>短码必须唯一</td>
+                    <td>两个目标共用一个公开入口会直接跳错</td>
+                    <td>数据库唯一约束 + 冲突重试</td>
+                  </tr>
+                  <tr>
+                    <td>分析不能阻塞跳转</td>
+                    <td>统计系统的延迟和故障不该拖垮核心路径</td>
+                    <td>事件流异步写入，失败可补偿或采样</td>
+                  </tr>
+                  <tr>
+                    <td>缓存不是事实源</td>
+                    <td>缓存可能丢、可能旧，必须可从数据库恢复</td>
+                    <td>cache-aside、TTL、写后失效</td>
+                  </tr>
+                  <tr>
+                    <td>可修改链接不能永久缓存</td>
+                    <td>301 或宽松缓存可能导致目标更新后仍跳旧地址</td>
+                    <td>302 + 明确缓存头，只在永久不可变时用 301</td>
+                  </tr>
+                  <tr>
+                    <td>跳转目标必须可治理</td>
+                    <td>短链会隐藏目标，可能被用于钓鱼与恶意分发</td>
+                    <td>URL 校验、信誉检查、限流、审计、快速封禁</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section aria-labelledby="tradeoffs">
+            <h2 id="tradeoffs">最常被追问的三个取舍</h2>
+            <h3>随机短码还是递增短码</h3>
+            <p>
+              随机短码难枚举、生成无中心瓶颈，但需要碰撞重试。
+              递增短码无碰撞、很紧凑，但会暴露业务量，也更容易被批量扫号。
+              面向公开互联网的短链通常优先随机 Base62。
+            </p>
+
+            <h3>301 还是 302</h3>
+            <p>
+              链接永久不变、不再需要服务端统计时，301 可以减少后续请求。
+              目标可能修改、过期或需要统计时，用 302 并显式控制缓存。
+              判断标准是“以后还需不需要经过我们”，不是“短链看起来是否长期存在”。
+            </p>
+
+            <h3>同步统计还是异步统计</h3>
+            <p>
+              同步统计能保证服务端看到一次请求就记一次，但会把统计系统的故障带进跳转。
+              异步统计更稳、更能削峰，但会延迟，且在极端故障时可能丢少量事件。
+              短链通常选择异步，并通过请求 ID、重试和采样控制准确性。
+            </p>
+          </section>
+
+          <section aria-labelledby="checks">
+            <h2 id="checks">白板检查清单</h2>
+            <ul class="checklist">
+              <li>我明确区分了创建路径与访问路径。</li>
+              <li>我把 Redis 放在读路径，而没有把它当作唯一事实源。</li>
+              <li>我说明了缓存未命中如何回源并回填。</li>
+              <li>我说明了数据库唯一约束如何裁决短码冲突。</li>
+              <li>我把点击分析放到异步链路，并说明降级方式。</li>
+              <li>我解释了 301 与 302 对统计及后续修改的影响。</li>
+              <li>我至少给出了短码、缓存、分片、安全四类扩展措施。</li>
+              <li>我没有让重定向服务代理目标内容。</li>
+            </ul>
+          </section>
+
+          <p class="teacher-note">
+            需要展开任何一项，回到
+            <a href="short-link-system.html">完整设计手册</a>
+            。如果这张图里有一个箭头说不清，优先问教学代理，而不是继续背组件名。
+          </p>
+        </article>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="shell">
+        <span>Reference · 架构一页图</span>
+        <a href="short-link-system.html">打开完整手册</a>
+      </div>
+    </footer>
+  </body>
+</html>
+

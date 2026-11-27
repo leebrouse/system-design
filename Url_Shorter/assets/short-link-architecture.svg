@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" role="img" aria-labelledby="title desc">
+  <title id="title">短链接系统关键路径架构图</title>
+  <desc id="desc">展示创建短链、访问短链、缓存回源、异步分析，以及返回 302 让浏览器访问目标站点的关系。</desc>
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#0d6765"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#325f8a"/>
+    </marker>
+    <marker id="arrow-rust" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#a64d2c"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#9a6c18"/>
+    </marker>
+    <style>
+      .canvas { fill: #fbfaf6; }
+      .node { fill: #fffdf8; stroke: #8d958f; stroke-width: 1.5; }
+      .node-create { stroke: #325f8a; stroke-width: 2; }
+      .node-read { stroke: #0d6765; stroke-width: 2; }
+      .node-store { fill: #f0eee8; stroke: #5f6964; stroke-width: 1.5; }
+      .node-async { fill: #f8eee9; stroke: #a64d2c; stroke-width: 1.5; }
+      .node-target { fill: #f7f0de; stroke: #9a6c18; stroke-width: 1.5; }
+      .label { fill: #192427; font-family: "Avenir Next", "Noto Sans SC", "PingFang SC", sans-serif; font-size: 20px; font-weight: 700; }
+      .sub { fill: #56615e; font-family: "Avenir Next", "Noto Sans SC", "PingFang SC", sans-serif; font-size: 14px; }
+      .tiny { fill: #6a7471; font-family: "SFMono-Regular", "Roboto Mono", monospace; font-size: 12px; }
+      .title { fill: #192427; font-family: "Iowan Old Style", "Noto Serif SC", "Songti SC", serif; font-size: 28px; font-weight: 700; }
+      .caption { fill: #5d6864; font-family: "Avenir Next", "Noto Sans SC", "PingFang SC", sans-serif; font-size: 15px; }
+      .sync-read { fill: none; stroke: #0d6765; stroke-width: 3; marker-end: url(#arrow-teal); }
+      .sync-write { fill: none; stroke: #325f8a; stroke-width: 3; marker-end: url(#arrow-blue); }
+      .async { fill: none; stroke: #a64d2c; stroke-width: 2.5; stroke-dasharray: 9 7; marker-end: url(#arrow-rust); }
+      .response { fill: none; stroke: #9a6c18; stroke-width: 2.5; stroke-dasharray: 5 6; marker-end: url(#arrow-amber); }
+      .optional { fill: none; stroke: #325f8a; stroke-width: 2; stroke-dasharray: 4 6; marker-end: url(#arrow-blue); }
+      .rule { stroke: #d5cec1; stroke-width: 1; }
+    </style>
+  </defs>
+
+  <rect class="canvas" width="1200" height="720"/>
+  <text x="40" y="48" class="title">短链接系统的两条关键路径</text>
+  <text x="40" y="76" class="caption">读路径要短，写路径要严，分析链路要异步。</text>
+
+  <g aria-label="图例">
+    <line x1="760" y1="42" x2="796" y2="42" class="sync-read"/>
+    <text x="804" y="47" class="tiny">同步读</text>
+    <line x1="872" y1="42" x2="908" y2="42" class="sync-write"/>
+    <text x="916" y="47" class="tiny">同步写</text>
+    <line x1="978" y1="42" x2="1014" y2="42" class="async"/>
+    <text x="1022" y="47" class="tiny">异步</text>
+    <line x1="760" y1="68" x2="796" y2="68" class="response"/>
+    <text x="804" y="73" class="tiny">302 响应</text>
+  </g>
+
+  <rect class="node node-create" x="40" y="120" width="150" height="78" rx="6"/>
+  <text x="60" y="152" class="label">创建者</text>
+  <text x="60" y="176" class="sub">提交长链接与策略</text>
+
+  <rect class="node node-read" x="40" y="315" width="150" height="78" rx="6"/>
+  <text x="60" y="347" class="label">访问者</text>
+  <text x="60" y="371" class="sub">打开短链接</text>
+
+  <rect class="node" x="250" y="220" width="160" height="122" rx="6"/>
+  <text x="270" y="252" class="label">边缘入口</text>
+  <text x="270" y="278" class="sub">CDN / WAF</text>
+  <text x="270" y="301" class="sub">API 网关</text>
+  <text x="270" y="324" class="sub">限流 · 鉴权</text>
+
+  <rect class="node node-create" x="470" y="115" width="180" height="96" rx="6"/>
+  <text x="490" y="149" class="label">创建 / 管理</text>
+  <text x="490" y="174" class="sub">校验目标 URL</text>
+  <text x="490" y="195" class="sub">生成候选 code</text>
+
+  <rect class="node node-read" x="470" y="310" width="180" height="104" rx="6"/>
+  <text x="490" y="344" class="label">重定向服务</text>
+  <text x="490" y="369" class="sub">无状态 · 可扩容</text>
+  <text x="490" y="390" class="sub">code → long_url</text>
+
+  <rect class="node node-store" x="720" y="300" width="170" height="124" rx="6"/>
+  <text x="740" y="333" class="label">Redis 缓存</text>
+  <text x="740" y="358" class="sub">热点短码映射</text>
+  <text x="740" y="380" class="sub">TTL · 可重建</text>
+  <text x="740" y="402" class="sub">不是事实源</text>
+
+  <rect class="node node-store" x="470" y="520" width="180" height="88" rx="6"/>
+  <text x="490" y="552" class="label">链接数据库</text>
+  <text x="490" y="577" class="sub">唯一约束保证 code</text>
+  <text x="490" y="598" class="sub">按 code 分片</text>
+
+  <rect class="node node-async" x="720" y="520" width="170" height="88" rx="6"/>
+  <text x="740" y="552" class="label">事件流</text>
+  <text x="740" y="577" class="sub">Kafka / Queue</text>
+  <text x="740" y="598" class="sub">点击事件缓冲</text>
+
+  <rect class="node node-async" x="950" y="520" width="190" height="88" rx="6"/>
+  <text x="970" y="552" class="label">分析存储</text>
+  <text x="970" y="577" class="sub">点击量 · 渠道</text>
+  <text x="970" y="598" class="sub">允许短暂延迟</text>
+
+  <rect class="node node-target" x="950" y="300" width="190" height="108" rx="6"/>
+  <text x="970" y="334" class="label">目标站点</text>
+  <text x="970" y="359" class="sub">浏览器收到 302 后</text>
+  <text x="970" y="381" class="sub">自行访问目标地址</text>
+  <text x="970" y="400" class="tiny">服务端不代理内容</text>
+
+  <path d="M 190 159 C 222 159 220 243 250 243" class="sync-write"/>
+  <path d="M 410 243 C 440 243 438 163 470 163" class="sync-write"/>
+  <path d="M 560 211 L 560 520" class="sync-write"/>
+  <path d="M 650 157 C 720 157 790 195 804 300" class="optional"/>
+  <text x="690" y="185" class="tiny">创建后可选预热</text>
+
+  <path d="M 190 354 L 250 354" class="sync-read"/>
+  <path d="M 410 354 L 470 354" class="sync-read"/>
+  <path d="M 650 360 L 720 360" class="sync-read"/>
+  <path d="M 805 424 C 805 490 660 480 650 520" class="sync-read"/>
+  <text x="688" y="468" class="tiny">未命中：查库并回填 TTL</text>
+
+  <path d="M 560 414 C 560 488 640 505 720 548" class="async"/>
+  <text x="570" y="482" class="tiny">点击事件异步写入</text>
+  <path d="M 890 564 L 950 564" class="async"/>
+
+  <path d="M 650 328 C 760 205 860 212 950 326" class="response"/>
+  <text x="742" y="228" class="tiny">返回 302 Location</text>
+
+  <line x1="40" y1="662" x2="1140" y2="662" class="rule"/>
+  <text x="40" y="692" class="caption">最终一致性边界：链接唯一性靠数据库；点击分析允许延迟；缓存可丢失，但必须能重建。</text>
+</svg>
+
